@@ -64,6 +64,38 @@ def edl_commit(edl):
     return None
 
 
+EDL_LAUNCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'edl_launch.py')
+
+
+def edl_python(edl):
+    """The interpreter of a pip-installed edl script (its #! line), or None (e.g. a binary or an unknown wrapper)."""
+    path = shutil.which(edl) if os.sep not in edl else edl
+    if not path:
+        return None
+    try:
+        with open(path, 'rb') as f:
+            first = f.readline(4096)
+    except OSError:
+        return None
+    if not first.startswith(b'#!'):
+        return None
+    parts = first[2:].decode('utf-8', 'replace').split()
+    if len(parts) != 1 or 'python' not in os.path.basename(parts[0]) or not os.access(parts[0], os.X_OK):
+        return None     # `#!/usr/bin/env python3 …` and other forms: not certain it is edl's own interpreter
+    return parts[0]
+
+
+def edl_command():
+    """How to start edl: through edl_launch.py with edl's own interpreter (longer ACK wait, #82), else edl itself."""
+    edl = edl_bin()
+    py = edl_python(edl)
+    return [py, EDL_LAUNCH] if py else [edl]
+
+
+EDL_DIRECT_NOTE = ('edl_launch: 直接运行 edl（{edl} 不是带固定 Python 解释器的 pip 脚本），'
+                   '没有延长写入后等平板确认的时间（#82）')
+
+
 def edl_bin():
     e = os.environ.get('EDL')
     if e:
@@ -184,7 +216,7 @@ class EdlSource:
         self.props = {}
 
     def edl(self, *args, ok=None):
-        cmd = [edl_bin(), *map(str, args), f'--loader={self.loader}']
+        cmd = [*edl_command(), *map(str, args), f'--loader={self.loader}']
         if args[0] not in ('reset', 'setbootablestoragedrive'):     # these edl commands do not accept --memory
             cmd.append('--memory=ufs')
         try:
@@ -195,6 +227,8 @@ class EdlSource:
             raise SourceError(f'找不到 edl。安装：{edl_install_hint()}')
         out = p.stdout
         with open(self.logfile, 'a') as f:
+            if cmd[1] != EDL_LAUNCH:        # edl_command() fell back to running edl itself
+                f.write('\n' + EDL_DIRECT_NOTE.format(edl=cmd[0]))
             f.write(f'\n$ {" ".join(cmd)}\n{out}')
         bad = [l for l in out.splitlines() if re.search(r"Error:|doesn't exist|\bfailed\b|\bNAK\b", l)
                and not re.search(r"USBError|Couldn't detect", l)]
