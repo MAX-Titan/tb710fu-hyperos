@@ -182,7 +182,8 @@ def unpack(archive, dest, strip=False):
                     os.chmod(path, os.stat(path).st_mode | 0o755)
     elif '.tar' in os.path.basename(archive):
         with tarfile.open(archive) as t:
-            t.extractall(tmp, filter='data')
+            # 'data' filter where this Python has it (3.12+, recent 3.8-3.11): no absolute or escaping members
+            t.extractall(tmp, **({'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}))
     else:
         shutil.copy2(archive, os.path.join(tmp, os.path.basename(archive)))
     top = os.listdir(tmp)
@@ -204,6 +205,13 @@ def unpack(archive, dest, strip=False):
 def install(root, it, say):
     f = download(it, root, say)
     say(f'  解压 {it["id"]} …')
+    install_archive(root, it, f)
+    say(f'  ✓ {it["what"]}')
+
+
+def install_archive(root, it, f):
+    """Unpack the checked archive `f` of item `it` under `root` and write its install record (also used by
+    kit/toolchain/assemble.py to pre-install the full release packages)."""
     dest = os.path.join(root, it['target']) if it.get('target') else root
     try:
         os.remove(stamp_path(root, it))                 # until the new unpack is complete
@@ -216,7 +224,6 @@ def install(root, it, say):
     with open(stamp_path(root, it), 'w', encoding='utf-8') as fh:
         json.dump({'sha256': it['sha256'], 'url': it['url'], 'paths': names,
                    'time': time.strftime('%Y-%m-%dT%H:%M:%S')}, fh)
-    say(f'  ✓ {it["what"]}')
 
 
 def ensure(root, items, say):
