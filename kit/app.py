@@ -31,6 +31,10 @@ def setup():
     why = P.check_arch()
     if why:
         raise SystemExit(why)
+    if '!' in KIT:
+        # Java reads "!" in a jar's path as the jar-entry separator: apktool (camera patch) cannot load itself
+        raise SystemExit(f'工具包所在的路径里有“!”（{KIT}）：Java 处理不了这种路径，构建会出错。'
+                         '把整个文件夹移到不含“!”的路径（例如 D:\\TB710FU 或 ~/TB710FU）再运行。')
     for v in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP'):
         os.environ.pop(v, None)
     os.environ['PYTHONUTF8'] = '1'
@@ -652,7 +656,7 @@ MENU = [
     ('1', '检查平板（设备档案、ABL、分区表）', ['check'], False, True),
     ('b', '完整备份（约 15 分钟、25 GB；构建和写入都要用）', ['backup'], False, True),
     ('u', '试一下 USB 连接（进 9008 只读一次分区表，然后让平板重启）', ['usb'], False, True),
-    (None, '── 构建（不连平板，约 1 小时）──', None, False, False),
+    (None, '── 构建（不连平板；macOS 约 5 分钟，Windows 约 30 分钟）──', None, False, False),
     ('m', '构建刷机包：取联想组件 → 导入小米包 → vendor → framework → 启动链 → 打包', ['build'], False, False),
     (None, '── 装着 Freedom（只换安卓系统，kShimC 和 Freedom 不动）──', None, False, False),
     ('2', '换安卓系统（带 / 不带查找设备按上次记录）', ['flash', '--stage', 'system'], True, True),
