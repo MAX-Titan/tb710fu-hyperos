@@ -161,7 +161,7 @@ def prepare(xdir, xinfo, vendor_files):
     if re.search(r'^\s*' + re.escape(PROP[0]) + r'\s*=', bp, re.M):
         return None, f'vendor build.prop 已经有 {PROP[0]}'
     pc = vendor_files[PC]
-    if b'mslg' in pc or b'mslg' in vendor_files[FC] or b'/dev/msl' in vendor_files[FC] or b'/dev/shm' in vendor_files[FC]:
+    if b'mslg' in pc or b'mslg' in vendor_files[FC] or b'/dev/msl' in vendor_files[FC]:
         return None, 'vendor 的文件 / 属性上下文里已经有 mslg'
 
     # yupei's policy, contexts and files
@@ -273,6 +273,10 @@ def apply(img, xdir):
                          + r['cil']), (FC, r['file_contexts']), (PC, r['property_contexts']),
                         ('/build.prop', r['props'])):
         original = read_regular(img, path)
+        if path == FC:
+            # the Lenovo vendor labels /dev/shm as pcsys_rootfs_file (its own PC engine); the mslg rootfs needs
+            # shmfs there, so replace that path instead of leaving two entries for it
+            original = b'\n'.join(l for l in original.split(b'\n') if not l.startswith(b'/dev/shm')) 
         replace_file(img, path, original + (b'' if original.endswith(b'\n') else b'\n')
                      + ''.join(f'{l}\n' for l in lines).encode())
     return {'source': source, 'version': VERSION, 'sepolicy_version': r['version'],
