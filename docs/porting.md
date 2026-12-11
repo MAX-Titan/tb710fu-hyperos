@@ -228,6 +228,9 @@ product 侧的其他改动（`pagesize.max`、`lcd_density`、device_features、
     **软件人脸 `com.miui.face`**（系统应用，平台证书签名、system uid，自己做比对）。`framework` 把它放进 product 的 `app/Biometric`，
     并把 `device_features/yupei.xml` 的 `support_tee_face_unlock` 改成 `false`（小米框架 `MiuiFaceManager` 就走不需要 TEE 的路径；
     不加 `android.hardware.biometrics.face` feature，设置走小米自己的录入流程）。真机（2026-12-09）：录入、锁屏解锁正常。
+    - 设置按 `hasSystemFeature("android.hardware.biometrics.face")` 选录入接口（`isUseNewFaceApi`）：有这个 feature 就走 AOSP `FaceManager`
+      → 联想高通 face HAL（缺 TA），录入失败。联想 1.5.04.495 的 vendor 没有声明它；2.5.02.089 的 vendor 带
+      `/etc/permissions/android.hardware.biometrics.face.xml`，`vendor` 构建时删掉（`vendor.json` 的 `face_feature`，#157）。
     - 来源：红米平板 Pro（dizi）官方整包 `OS3.0.308.0.WNSCNXM` 的 `/product/app/Biometric/Biometric.apk`（1.45.2，未改动）。
       `tools/tb/face.py` 只下载 payload 里装着这个文件的 32 个操作（约 45 MB，每段按官方清单的 sha256 核对），在稀疏镜像里还原后
       用 `dump.erofs --cat` 取出（要 erofs-utils 1.8+）；不行再从本项目 Release `face-1.45.2` 下载同一个文件。最后都按 APK 的 sha256 核对，
