@@ -1008,7 +1008,8 @@ def report(out, res):
         elif pc:
             print(f'vendor 小米 PC 引擎（WPS Office PC 等，#137）：{len(pc["files"])} 个文件'
                   f'（{sum(f["bytes"] for f in pc["files"]) / 2**20:.0f} MiB），SELinux {pc["cil_lines"]} 条'
-                  + (f'（{len(pc["cil_dropped"])} 条用到本机策略没有的类型，没带）' if pc['cil_dropped'] else ''))
+                  + (f'（{len(pc["cil_dropped"])} 条用到本机策略没有的类型，没带）' if pc['cil_dropped'] else '')
+                  + ('；替换了联想的 ' + '、'.join(pc['replaced_file_contexts']) if pc.get('replaced_file_contexts') else ''))
         if c.get('face_feature'):
             print(f'vendor 人脸特性：{c["face_feature"]}')
     print(f'\n✅ {out}')
