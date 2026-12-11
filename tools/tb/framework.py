@@ -270,19 +270,12 @@ FACE_DIR = 'app/Biometric'
 FACE_META_FROM = 'app/MIUIXiaomiAccount'          # an ordinary product app: system_file label, root 0755 / 0644
 
 
-def _tool_path(p):
-    """aapt2 / apksigner are Windows programs: in the Cygwin build environment a /cygdrive/<d>/... path has to be
-    handed over in Windows form (the face APK comes from face.get(), which returns Cygwin paths)."""
-    m = re.match(r'^/cygdrive/([A-Za-z])/(.*)$', p)
-    return m.group(1).upper() + ':\\' + m.group(2).replace('/', '\\') if m else p
-
-
 def apk_certs(apk):
     """SHA-256 digests of the signer certificates of an APK (apksigner verify --print-certs)."""
     t = miuicamera.find('apksigner')
     if not t:
         raise SourceError('没有 apksigner：在 Android SDK build-tools 里（见 docs/testing.md）')
-    r = subprocess.run([t, 'verify', '--print-certs', _tool_path(apk)], capture_output=True, text=True,
+    r = subprocess.run([t, 'verify', '--print-certs', apk], capture_output=True, text=True,
                        encoding='utf-8', errors='replace', env=miuicamera.tool_env())
     if r.returncode:
         raise SourceError(f'apksigner 核对 {apk} 的签名失败：{(r.stderr or r.stdout).strip()[-400:]}')
@@ -293,7 +286,7 @@ def apk_badging(apk):
     t = miuicamera.find('aapt2')
     if not t:
         raise SourceError('没有 aapt2：在 Android SDK build-tools 里（见 docs/testing.md）')
-    r = subprocess.run([t, 'dump', 'badging', _tool_path(apk)], capture_output=True, text=True,
+    r = subprocess.run([t, 'dump', 'badging', apk], capture_output=True, text=True,
                        encoding='utf-8', errors='replace')
     if r.returncode:
         raise SourceError(f'aapt2 读不了 {apk}：{(r.stderr or r.stdout).strip()[-400:]}')
