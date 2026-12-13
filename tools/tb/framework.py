@@ -34,6 +34,11 @@ from erofs_meta import Erofs  # noqa: E402
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 KEYLAYOUTS = ('Vendor_17ef_Product_617f.kl',   # Lenovo Tab Pen Plus
               'hall_irq.kl')                   # magnetic cover: hall sensor keys -> sleep / wake (#54)
+# Lenovo keyboard: a device layout replaces Generic.kl whole, so these two are generated from this Xiaomi version's
+# own Generic.kl plus the microphone-mute key, not shipped as copies (#135).
+KEYBOARD_KL = ('Vendor_17ef_Product_6271.kl',  # Lenovo Keyboard Pack, IIC 17ef:6271
+               'Vendor_17ef_Product_187f.kl')  # the same keyboard over USB 17ef:187f
+MUTE_KEY = 'key usage 0x0c0391 MUTE'           # HID usage 0x0c0391; stock ZUXOS 6271.kl maps it the same way
 OVERLAYS = ('TB710FUTetheringOverlay.apk', 'TB710FUConnectivityOverlay.apk')
 MTIME = 1230768000
 
@@ -490,6 +495,20 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False, face_apk=None, wit
         shutil.copyfile(os.path.join(REPO, 'hyperos', 'keylayout', name), os.path.join(S.root, kl))
         S.add(kl, meta['system']['system/usr/keylayout/Generic.kl'], 0o100644)
         changes['system'].append(kl)
+    # Lenovo's own keylayout names (KEYBOARD_RESTORE, LENOVO_VOLUME_MUTE, ...) are unknown to this framework and a
+    # single bad line makes KeyLayoutMap fall back to Generic.kl silently, so the stock file cannot be copied as is.
+    # Take this Xiaomi version's Generic.kl and add the microphone-mute key at the end (#135).
+    generic_kl = 'system/usr/keylayout/Generic.kl'
+    with open(os.path.join(S.root, generic_kl), 'rb') as f:
+        generic = f.read()
+    if not generic.endswith(b'\n'):
+        generic += b'\n'
+    for name in KEYBOARD_KL:
+        kl = 'system/usr/keylayout/' + name
+        with open(os.path.join(S.root, kl), 'wb') as f:
+            f.write(generic + MUTE_KEY.encode() + b'\n')
+        S.add(kl, meta['system'][generic_kl], 0o100644)
+        changes['system'].append(kl + '（Generic.kl + ' + MUTE_KEY + '）')
     if debug:
         rc2 = 'system/etc/init/tb710fu_adb.rc'
         open(os.path.join(S.root, rc2), 'w').write(DEBUG_RC)
