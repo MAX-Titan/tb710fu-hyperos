@@ -503,12 +503,19 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False, face_apk=None, wit
         generic = f.read()
     if not generic.endswith(b'\n'):
         generic += b'\n'
+    # A second entry for the same usage is a parse error too (KeyLayoutMap: duplicate entry), so add the line only
+    # when this version's Generic.kl does not map usage 0x0c0391 already.
+    mapped = re.search(rb'^\s*key\s+usage\s+0x0*c0391\b', generic, re.M | re.I)
+    extra = b'' if mapped else MUTE_KEY.encode() + b'\n'
     for name in KEYBOARD_KL:
         kl = 'system/usr/keylayout/' + name
+        if kl in meta['system']:
+            raise SystemExit(f'小米 system 里已经有 {kl}，不覆盖；请核对后再改 KEYBOARD_KL（#135）')
         with open(os.path.join(S.root, kl), 'wb') as f:
-            f.write(generic + MUTE_KEY.encode() + b'\n')
+            f.write(generic + extra)
         S.add(kl, meta['system'][generic_kl], 0o100644)
-        changes['system'].append(kl + '（Generic.kl + ' + MUTE_KEY + '）')
+        changes['system'].append(kl + ('（Generic.kl 原样，已有 usage 0x0c0391）' if mapped
+                                       else '（Generic.kl + ' + MUTE_KEY + '）'))
     if debug:
         rc2 = 'system/etc/init/tb710fu_adb.rc'
         open(os.path.join(S.root, rc2), 'w').write(DEBUG_RC)
