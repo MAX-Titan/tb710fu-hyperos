@@ -4,7 +4,8 @@ Every change and its reason is listed in docs/porting.md ("框架侧"). In short
   system      media.settings.xml commented out (the Lenovo vendor has no media_profiles_vendor.xml: zygote aborts);
               product/pangu/system and mi_ext's system permission file moved in (Xiaomi's vendor overlays them at
               boot, the Lenovo vendor does not); Lenovo Tab Pen Plus and magnetic cover (hall_irq) key layouts
-              (double tap to wake goes through the vendor touchstub, #119)
+              (double tap to wake goes through the vendor touchstub, #119); services.jar patched: the refresh rate is
+              capped to a rate the Lenovo panel can sense the pen at while the pen is in use (tb/penrate.py, #160)
   system_ext  miui-services.jar patched: Xiaomi eye-care settings also drive the AOSP night display;
               lib64/libmiinputflinger.so: vertical test of the edge back gesture gets a 20 px minimum (#141)
   product     mi_ext/product merged in (same reason as pangu); build.prop: 4 KiB pages, no lcd_density,
@@ -23,7 +24,7 @@ import errno, glob, json, os, re, shutil, stat, subprocess, sys, tarfile, time, 
 from pathlib import Path
 from xml.dom import minidom
 
-from . import face, layout, miuicamera, miuiinput, miuiservices
+from . import face, layout, miuicamera, miuiinput, miuiservices, penrate
 from .vendor import DISPLAYFEATURE_VERSION, PEN_FEATURES
 from .backup import file_sha256
 from .sources import WORK, SourceError
@@ -339,20 +340,26 @@ def add_software_face(P, meta, sysroot, apk, df):
     return f'{FACE_APP} {b["version"]}，sha256 {file_sha256(apk)[:16]}…'
 
 
-def patch_device_features(path):
-    """The yupei fpsList has 120/90/60 while the panel, the UI and the display HAL also do 144.
-    Add 144 so the MIUI refresh-rate policy accepts the selection instead of falling back to 60 (#97)."""
+def patch_device_features(path, add144):
+    """The yupei fpsList has 120/90/60 (the refresh rates offered in Settings).
+    - add 144 (add144) when the panel, the UI and the display HAL also do it, so the MIUI refresh-rate policy
+      accepts the selection instead of falling back to 60 (#97);
+    - drop 90: the panel cannot sense the pen at all at 90 Hz (not even the pen-near key penrate.py reacts to), and
+      the Lenovo stock settings offer 60 / 120 / 144 only (performanceconfig.xml AvailableRefreshRateListForSettings,
+      90 commented out), #160.
+    Returns (before, after); the file is only written when they differ."""
     s = open(path, encoding='utf-8', errors='surrogateescape').read()
     m = re.search(r'<integer-array name="fpsList">.*?</integer-array>', s, re.S)
     if not m:
         raise SourceError('device_features/yupei.xml 里找不到 fpsList')
     nums = [int(x) for x in re.findall(r'<item>(\d+)</item>', m.group(0))]
-    if 144 in nums:
-        return False
-    body = ''.join(f'        <item>{n}</item>\n' for n in sorted(set(nums) | {144}, reverse=True))
+    after = sorted((set(nums) - {90}) | ({144} if add144 else set()), reverse=True)
+    if after == nums:
+        return nums, after
+    body = ''.join(f'        <item>{n}</item>\n' for n in after)
     block = '<integer-array name="fpsList">\n' + body + '    </integer-array>'
     open(path, 'w', encoding='utf-8', errors='surrogateescape').write(s[:m.start()] + block + s[m.end():])
-    return True
+    return nums, after
 
 
 def system_prop(lines, debug):
@@ -488,6 +495,28 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False, face_apk=None, wit
     e_changed = ms['patched'] or 'sha256' in mi
 
     # system
+    # The Lenovo panel cannot sense the pen at 90 / 144 Hz: cap the rate while the pen is in use, as the Lenovo
+    # stock system does (#160)
+    print('  system：用笔时把刷新率降到 120 / 60 Hz（apktool 解包 services.jar 的 dex → 补丁 → 重新打包）…', flush=True)
+    sjar = os.path.join(sysroot, 'framework', 'services.jar')
+    if not os.path.isfile(sjar):
+        raise SourceError('system 里没有 framework/services.jar：这个小米版本没核对过')
+    pr = penrate.build(sjar, sjar + '.tb710fu', os.path.join(out, 'penrate'))
+    if pr['patched']:
+        os.replace(sjar + '.tb710fu', sjar)       # same path: keeps the official uid/gid/mode/SELinux label
+        sfw = os.path.dirname(sjar)
+        stale = [sjar + '.fsv_meta', sjar + '.prof', sjar + '.prof.fsv_meta']
+        for arch in glob.glob(os.path.join(sfw, 'oat', '*')):
+            stale += [os.path.join(arch, f'services.{x}{m}') for x in ('odex', 'vdex', 'art') for m in ('', '.fsv_meta')]
+        pr['removed'] = sorted(os.path.relpath(f, S.root) for f in stale if os.path.isfile(f))
+        for f in stale:
+            if os.path.isfile(f):
+                os.remove(f)
+        changes['system'].append(f'framework/services.jar：用笔时刷新率上限 120 Hz（选 90 Hz 时 60 Hz），停笔 10 秒恢复，笔靠近的 249 键也算（#160，'
+                                 f'{pr["dex"]}），去掉旧的 ' + '、'.join(pr['removed']))
+    else:
+        print(f'  ⚠ 用笔降刷新率补丁跳过（{pr["reason"]}）：90 / 144 Hz 下笔仍不能用', flush=True)
+        changes['system'].append(f'用笔降刷新率补丁跳过：{pr["reason"]}')
     edit_lines(os.path.join(sysroot, 'build.prop'), lambda ls: system_prop(ls, debug))
     changes['system'].append('build.prop: media.settings.xml 注释掉' + ('；调试版 adb' if debug else ''))
     for name in KEYLAYOUTS:
@@ -596,14 +625,11 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False, face_apk=None, wit
         changes['product'].append('device_features/yupei.xml：人脸解锁（' + disable_face_unlock(df) + '，#118）')
     # 144 Hz only with the displayfeature HAL that vendor installs for this same verified Xiaomi version: without it
     # the entry is offered but does nothing (package checks vendor really has the HAL from this package, #97)
-    if info['version'] == DISPLAYFEATURE_VERSION:
-        fps144 = patch_device_features(df) or 'already'
-        changes['product'].append('device_features/yupei.xml：fpsList 加入 144（#97）'
-                                  + ('' if fps144 is True else '（已有 144，未改）'))
-    else:
-        fps144 = False
-        changes['product'].append(f'device_features/yupei.xml：fpsList 不加 144（displayfeature HAL 只验证过 '
-                                  f'{DISPLAYFEATURE_VERSION}，#97）')
+    fps144 = info['version'] == DISPLAYFEATURE_VERSION
+    before, after = patch_device_features(df, fps144)
+    changes['product'].append(f'device_features/yupei.xml：fpsList {before} → {after}（'
+                              + ('加 144，#97' if fps144 else f'不加 144：displayfeature HAL 只验证过 {DISPLAYFEATURE_VERSION}，#97')
+                              + '；去掉 90：屏幕 90 Hz 下感应不到笔，联想原厂也只给 60/120/144，#160）')
     for ov in OVERLAYS:
         src = os.path.join(WORK, 'overlay', ov)
         if os.path.exists(src):
@@ -649,7 +675,7 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False, face_apk=None, wit
 
     # images
     res = {'xiaomi': xiaomi_dir, 'version': info['version'], 'find_device': keep_finddevice, 'debug': debug,
-           'changes': changes, 'fps144': bool(fps144), 'face_unlock': bool(face_src), 'miuicamera': where, 'miuiservices': ms, 'miuiinput': mi, 'images': {}}
+           'changes': changes, 'fps144': bool(fps144), 'face_unlock': bool(face_src), 'miuicamera': where, 'miuiservices': ms, 'miuiinput': mi, 'penrate': pr, 'images': {}}
     for st in (S, P) + ((E,) if e_changed else ()):
         print(f'  打包 {st.name}（EROFS lz4hc）…', flush=True)
         t0 = time.time()

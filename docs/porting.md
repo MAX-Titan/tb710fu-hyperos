@@ -114,7 +114,7 @@ product 侧的其他改动（`pagesize.max`、`lcd_density`、device_features、
     vndbinder / hwbinder、显示属性和数据目录、SurfaceFlinger / system_server / 设置的调用；借联想显示 HAL 的域时打不开 `/dev/vndbinder`，服务一启动就退出。
     平台类型按 vendor 的 `plat_sepolicy_vers.txt` 取版本，先在 `plat_pub_versioned.cil` 里核对存在；和 yupei 系统侧策略联编通过，neverallow 与不加时同为 84 处）和 7 个显示属性（`build.prop` 按键判断，已有不同的值时保留原值并在报告里列出）。
     任何一项对不上都整体跳过 HAL，原因记进 `vendor.json`；`vendor.json` 记下所用小米底包的目录。
-    framework 只在同一个已验证版本上给 `device_features/yupei.xml` 的 `fpsList` 加 144；`package` 发现 framework 加了 144、
+    framework 只在同一个已验证版本上给 `device_features/yupei.xml` 的 `fpsList` 加 144（90 总是去掉，见下面 #160）；`package` 发现 framework 加了 144、
     但 vendor 没装 HAL 或用的不是同一个小米底包时拒绝打包（否则设置里有 144 Hz、选了不生效）。
   - 查找设备（#89）：小米的 `com.xiaomi.finddevice` 在类初始化里每秒找一次 `vendor.xiaomi.hardware.aidl.mtdservice.IMTService/default`
     （找不到再找 HIDL 版），找不到就一直等：碰到它的线程全部卡住（推测是 ANR 的来源），日志里每秒刷 SELinux 拒绝。小米的 `/odm/bin/mtd`
@@ -167,6 +167,24 @@ product 侧的其他改动（`pagesize.max`、`lcd_density`、device_features、
     - 加磁吸皮套按键映射 `hall_irq.kl`（#54）：霍尔传感器 `hall_irq` 合 / 开时发的是按键 252 / 253，不是 `SW_LID`，安卓的合盖休眠收不到；映射成 `SLEEP`（合上）/ `WAKEUP`（打开）。合 / 开对应哪个码按 `getevent` 抓到的顺序推断，真机核对；
     - 不加 lwky 的 `tb710fu.rc`：它的 `/proc` 写入都被 SELinux 拒绝（#119）；双击唤醒由 vendor 的 ITouchFeature 服务接管（见 #6）；
     - `product/pangu/system` 和 mi_ext 的系统权限文件移进来。小米 vendor 开机时会把它们叠上去，联想 vendor 不会；com.tms.* NFC jar 不带。
+    - `framework/services.jar` 打“用笔时降刷新率”补丁（#160，`tools/tb/penrate.py`）：联想屏（NT36532 触控显示一体）只在 60 / 120 Hz 下感应得到主动笔，
+      90 / 144 Hz 下笔没有任何笔输入事件（手指正常）。联想原厂功能清单 `ZuiSpecialPenRefreshRate` 写明是屏幕硬件限制，原厂由联想
+      InputFlinger（`InputDispatcher::pokeUserActivityLocked` → `invokeSfBoost` 119/120）通知联想 SurfaceFlinger（`notifyPenEvent`，`SpecialPen`）在用笔时换到笔能用的刷新率，
+      `ro.surface_flinger.set_pen_timer_ms`（原厂 10000）后恢复；刷机后这两者都是小米的。原厂有两个触发：笔的触摸事件（119），
+      以及触控芯片在笔靠近时每帧发一次的 KEY 249（120，`ZuiSpecialPenReadyJudge`：“刷新率感应不到笔时”用）。参考平板实测 144 Hz 下笔靠近时
+      笔设备没有任何事件，触摸屏设备每秒 144 次 KEY 249 按下/抬起，内核日志 `nvt_check_stylus_state: Enter stylus mode`。
+      249 在任何 keylayout 里都没有映射（KEYCODE_UNKNOWN），原厂和这里都照常发给应用。
+      补丁：`InputManagerService.notifyStylusGestureStarted`（InputReader 在笔手势开始时调用）和 `interceptKeyBeforeQueueing`
+      （KEY 249 按下且没有键码，在调用窗口策略之前）调新加的 `com.android.server.display.mode.TbPenRefreshRate`，
+      在 BackgroundThread 上经小米 `DisplayModeDirectorStub.setLockedMaxRefreshRate` 把上限设为 120 Hz（用户选的是 90 Hz 时 60 Hz；每次笔事件重新读设置，上限变了才通知小米），
+      最后一次笔事件 10 秒后去掉上限；输入线程最多每 100 ms 重排一次两个回调。这是小米限制视频刷新率用的同一条投票（MIUI vote，优先级 24，取与用户设置的较小值）。
+      原厂另有 `ZuiSpecialPenWidenRange`（60 Hz 上限放宽到 90，给别的机型用），这里不需要。
+      90 Hz 下参考平板实测笔悬停、书写时笔设备和触摸屏设备都没有任何笔相关事件（连 KEY 249 也没有），没有可触发的信号；
+      联想原厂设置也不提供 90（`/system/etc/performanceconfig.xml` 的 `AvailableRefreshRateListForSettings` 只有 60 / 120 / 144，90 注释掉），
+      所以 framework 从 `fpsList` 去掉 90。参考平板升级前选的是 90：刷入后开机仍是 90 Hz（小米 `DisplayModeDirectorImpl` 读 secure 的
+      `user_refresh_rate` / `miui_refresh_rate`），打开一次设置 → 显示与亮度 → 屏幕刷新率后，三项（另有 system 的 `peak_refresh_rate`）都变成 144、屏幕 144 Hz。
+      同 miui-services 的做法：只让含 `InputManagerService` 的 dex 过 apktool、新类放进同一个 dex（`DisplayModeDirectorStub` 也必须在这个 dex 里，按签名核对 `setLockedMaxRefreshRate(F)V`），jar 逐条重打包，
+      去掉旧的 `framework/oat/*/services.{odex,vdex,art}`、`services.jar.prof` 和它们的 `.fsv_meta`；锚点不在就跳过（`framework.json` 的 `penrate`）。
   - **system_ext**：`framework/miui-services.jar` 打护眼（#122）和色温（#139）补丁（`tools/tb/miuiservices.py`）后重新打包；两个补丁都跳过时原样复制镜像。
     HyperOS 的护眼/`displayfeature` 依赖小米的 `display.mistcservice`、面板 LUT 和内核节点，联想 vendor/kernel 没有；
     只换 STC 配置实测黑屏，所以保留 Settings 的小米护眼 UI（`screen_paper_mode` / `advanced_screen_paper_mode`），
