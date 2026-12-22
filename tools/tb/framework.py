@@ -6,7 +6,8 @@ Every change and its reason is listed in docs/porting.md ("框架侧"). In short
               boot, the Lenovo vendor does not); Lenovo Tab Pen Plus and magnetic cover (hall_irq) key layouts
               (double tap to wake goes through the vendor touchstub, #119); services.jar patched: the refresh rate is
               capped to a rate the Lenovo panel can sense the pen at while the pen is in use (tb/penrate.py, #160)
-  system_ext  miui-services.jar patched: Xiaomi eye-care settings also drive the AOSP night display;
+  system_ext  miui-services.jar patched: Xiaomi eye-care settings also drive the AOSP night display; the Lenovo
+              keyboard's split-screen key triggers the native split-screen action (#188);
               lib64/libmiinputflinger.so: vertical test of the edge back gesture gets a 20 px minimum (#141)
   product     mi_ext/product merged in (same reason as pangu); build.prop: 4 KiB pages, no lcd_density,
               Xiaomi Pad 8 identity taken from the yupei odm (the Lenovo odm would otherwise make the device
@@ -38,10 +39,16 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 KEYLAYOUTS = ('Vendor_17ef_Product_617f.kl',   # Lenovo Tab Pen Plus
               'hall_irq.kl')                   # magnetic cover: hall sensor keys -> sleep / wake (#54)
 # Lenovo keyboard: a device layout replaces Generic.kl whole, so these two are generated from this Xiaomi version's
-# own Generic.kl plus the microphone-mute key, not shipped as copies (#135).
+# own Generic.kl plus the extra keys below, not shipped as copies (#135, #188).
 KEYBOARD_KL = ('Vendor_17ef_Product_6271.kl',  # Lenovo Keyboard Pack, IIC 17ef:6271
                'Vendor_17ef_Product_187f.kl')  # the same keyboard over USB 17ef:187f
-MUTE_KEY = 'key usage 0x0c0391 MUTE'           # HID usage 0x0c0391; stock ZUXOS 6271.kl maps it the same way
+# Extra key usages appended to Generic.kl: (HID usage, KeyLayoutMap label). A label unknown to this framework's
+# KeyEvent table makes KeyLayoutMap reject the whole file, so only use names it accepts.
+#   MUTE   - microphone mute; stock ZUXOS 6271.kl maps it the same way (#135)
+#   WINDOW - split-screen key; maps to KEYCODE_WINDOW (171), which the miuiservices patch turns into HyperOS's
+#            native launch_split_screen_to_left (#188)
+EXTRA_KEYS = (('0x0c0391', 'MUTE'),
+              ('0x0c0395', 'WINDOW'))
 OVERLAYS = ('TB710FUTetheringOverlay.apk', 'TB710FUConnectivityOverlay.apk')
 MTIME = 1230768000
 
@@ -469,11 +476,13 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False, face_apk=None, wit
             if os.path.isfile(f):
                 os.remove(f)
         ms['removed'] = gone
-        what = {'eyecare': '护眼模式 → AOSP 夜间显示（#122）', 'color': '色温 → AOSP 白点矩阵（#139）'}
+        what = {'eyecare': '护眼模式 → AOSP 夜间显示（#122）', 'color': '色温 → AOSP 白点矩阵（#139）',
+                'splitkey': '原装键盘分屏键：KEYCODE_WINDOW → 原生向左分屏（#188）'}
         changes['system_ext'].append('framework/miui-services.jar：' + '；'.join(what[n] for n in ms['applied'])
                                      + f'（{ms["dex"]}），去掉旧的 ' + '、'.join(gone))
     for name, why in ms['skipped'].items():
-        label = {'eyecare': '护眼模式（#122）', 'color': '色温（#139）'}[name]
+        label = {'eyecare': '护眼模式（#122）', 'color': '色温（#139）',
+                 'splitkey': '分屏键（#188）'}[name]
         print(f'  ⚠ {label}补丁跳过（{why}）：这一项不起作用', flush=True)
         changes['system_ext'].append(f'{label}补丁跳过：{why}')
 
@@ -528,16 +537,22 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False, face_apk=None, wit
         changes['system'].append(kl)
     # Lenovo's own keylayout names (KEYBOARD_RESTORE, LENOVO_VOLUME_MUTE, ...) are unknown to this framework and a
     # single bad line makes KeyLayoutMap fall back to Generic.kl silently, so the stock file cannot be copied as is.
-    # Take this Xiaomi version's Generic.kl and add the microphone-mute key at the end (#135).
+    # Take this Xiaomi version's Generic.kl and add the extra keys at the end (#135, #188).
     generic_kl = 'system/usr/keylayout/Generic.kl'
     with open(os.path.join(S.root, generic_kl), 'rb') as f:
         generic = f.read()
     if not generic.endswith(b'\n'):
         generic += b'\n'
-    # A second entry for the same usage is a parse error too (KeyLayoutMap: duplicate entry), so add the line only
-    # when this version's Generic.kl does not map usage 0x0c0391 already.
-    mapped = re.search(rb'^\s*key\s+usage\s+0x0*c0391\b', generic, re.M | re.I)
-    extra = b'' if mapped else MUTE_KEY.encode() + b'\n'
+    # A second entry for the same usage is a parse error too (KeyLayoutMap: duplicate entry), so add each line only
+    # when this version's Generic.kl does not map that usage already.
+    extra, added, already = b'', [], []
+    for usage, label in EXTRA_KEYS:
+        line = f'key usage {usage} {label}'
+        if re.search(rb'^\s*key\s+usage\s+0x0*' + usage[3:].encode() + rb'\b', generic, re.M | re.I):
+            already.append(usage)
+        else:
+            extra += line.encode() + b'\n'
+            added.append(line)
     for name in KEYBOARD_KL:
         kl = 'system/usr/keylayout/' + name
         if kl in meta['system']:
@@ -545,8 +560,10 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False, face_apk=None, wit
         with open(os.path.join(S.root, kl), 'wb') as f:
             f.write(generic + extra)
         S.add(kl, meta['system'][generic_kl], 0o100644)
-        changes['system'].append(kl + ('（Generic.kl 原样，已有 usage 0x0c0391）' if mapped
-                                       else '（Generic.kl + ' + MUTE_KEY + '）'))
+        detail = ('Generic.kl + ' + '；'.join(added)) if added else 'Generic.kl 原样'
+        if already:
+            detail += '（已有 usage ' + '、'.join(already) + '）'
+        changes['system'].append(kl + '（' + detail + '）')
     if debug:
         rc2 = 'system/etc/init/tb710fu_adb.rc'
         open(os.path.join(S.root, rc2), 'w').write(DEBUG_RC)
