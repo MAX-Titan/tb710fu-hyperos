@@ -7,7 +7,8 @@ Every change and its reason is listed in docs/porting.md ("框架侧"). In short
               (double tap to wake goes through the vendor touchstub, #119); services.jar patched: the refresh rate is
               capped to a rate the Lenovo panel can sense the pen at while the pen is in use (tb/penrate.py, #160)
   system_ext  miui-services.jar patched: Xiaomi eye-care settings also drive the AOSP night display; the Lenovo
-              keyboard's split-screen key triggers the native split-screen action (#188);
+              keyboard's split-screen and maximize-window keys trigger the native split-screen and full-window
+              actions (#188);
               lib64/libmiinputflinger.so: vertical test of the edge back gesture gets a 20 px minimum (#141)
   product     mi_ext/product merged in (same reason as pangu); build.prop: 4 KiB pages, no lcd_density,
               Xiaomi Pad 8 identity taken from the yupei odm (the Lenovo odm would otherwise make the device
