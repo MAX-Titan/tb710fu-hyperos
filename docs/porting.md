@@ -108,6 +108,8 @@ product 侧的其他改动（`pagesize.max`、`lcd_density`、device_features、
 
 放大窗口键（HID `0x0c0394`）用 `FULLSCREEN`（`KEYCODE_FULLSCREEN` = 325）作为载体键码。HyperOS 自带的 Meta+Up 规则（`KeyboardCombinationRule` 的 type 10）调用 `ShortCutActionsUtils.triggerFunction("launch_app_full_window", …)`，会把焦点窗口从自由窗口（`windowingMode=5`）放大回全屏（1），也会退出分屏（6）；真机在小米社区里实测 `shortcut:65536+19 trigger function:launch_app_full_window result:true`。但单独的 `KEYCODE_FULLSCREEN` 没有处理者：在悬浮窗里注入 325 只有 `MiuiInputKeyEventLog`，窗口仍是悬浮窗。`framework` 因此在同一个 `KeyboardCombinationManagerStubImpl.interceptKey` 补丁里处理 325：首次 ACTION_DOWN 调 `ShortCutActionsUtils.triggerFunction("launch_app_full_window", "0+325", Bundle(), false)`，repeat 不再触发，171 的分屏分支保持不变。两个键共用 `miuiservices.py` 的 `tb710fuHandleKeyboardKey`；`framework.py` 的 `EXTRA_KEYS` 增加 `('0x0c0394', 'FULLSCREEN')`。
 
+AI 键（HID `0x0c0398`）在 keylayout 里映射为 `MI_AI`（`KEYCODE_MI_AI` = 690）。`MI_AI` 是本版本框架 KeyEvent 认的符号名，handler 是小米 `MiuiKeyShortcutRuleManager` 的 `MiAiKeyRule`：走 `ShortCutActionsUtils.launchVoiceAssistant` 启动 `com.miui.voiceassist/.VoiceService`，不是联想原厂的私有 507。小米平板 8 的 `device_features` 没打开 `input_shortcut_support_ai_key`，`MiuiKeyShortcutRuleManager.SUPPORT_AI_KEY_FUNCTION` 为 false 时会跳过配置里已有的 690 single-key 规则；所以 `framework` 同时在 `product/etc/cust_features/device_features.xml` 和 `CustFeatureResolveHelper` 读取的 `/mi_ext/product/etc/cust_features/device_features.xml` 覆盖文件里把该特性设为 true。默认单击行为是小米原生的 `launch_ai_memory`（小爱记忆），长按默认 `launch_voice_note`（语音笔记）。`framework.py` 的 `EXTRA_KEYS` 增加 `('0x0c0398', 'MI_AI')`，特性开关与手写笔 MIPP 覆盖分别校验、分别记录结果：AI 项无效只跳过 AI 键，不影响原有手写笔配置写入（#188）。
+
 ## 下一步
 
 - **#6（vendor/odm）✅**：`tb710fu.py vendor`。

@@ -70,6 +70,7 @@
 | 原装键盘麦克风静音键 | 按小米 `Generic.kl` 生成联想键盘按键映射（`KEYCODE_MUTE`）；照联想原厂打开系统的麦克风开关，按下切换麦克风隐私开关并提示（参考平板模拟按键验证；键盘上的指示灯不亮） | #170 #185 |
 | 原装键盘分屏键 | keylayout 把 HID `0x0c0395` 映射为 `WINDOW`（171）；`miui-services.jar` 的 `KeyboardCombinationManagerStubImpl.interceptKey` 直接识别并触发原生 `launch_split_screen_to_left`。真机验证实体分屏键进入分屏，键盘源 `WINDOW` 注入在米家、小米社区主页也通过 | #188 |
 | 原装键盘放大窗口键 | keylayout 把 HID `0x0c0394` 映射为 `FULLSCREEN`（`KEYCODE_FULLSCREEN` = 325）；`miui-services.jar` 的 `KeyboardCombinationManagerStubImpl.interceptKey` 让单键直接触发原生 `launch_app_full_window`（与 Meta+上方向键同一条），把自由窗口/分屏放大回全屏。已真机验证实体键 `keyCode:325`（deviceId 9）→ `shortcut:0+325 ... result:true`，ADB 注入也通过 | #188 |
+| 原装键盘 AI 键 | keylayout 把 HID `0x0c0398` 映射为 `MI_AI`（`KEYCODE_MI_AI` = 690），并打开 `input_shortcut_support_ai_key`；小米原生 `MiAiKeyRule` 处理：单击默认小爱记忆，长按默认语音笔记。真机验证实体键 `keyCode:690`，用户确认正常；首次使用需在平板上完成引导/授权 | #194 |
 | 我的设备 / 关于本机 | 机型名用联想原厂的“联想小新平板Pro GT”；处理器、电池、摄像头、屏幕尺寸、分辨率由 HTMLViewer 直接回答联想的规格（中 / 英），不再去小米服务器查小米平板 8 的。升级上来的平板，旧缓存最多 8 小时后换成联想的 | #192 |
 
 ### 刷机工具：已完成
