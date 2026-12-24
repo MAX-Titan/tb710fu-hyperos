@@ -8,6 +8,8 @@ Every change and its reason is listed in docs/porting.md ("框架侧"). In short
               capped to a rate the Lenovo panel can sense the pen at while the pen is in use (tb/penrate.py, #160);
               the Lenovo audio HAL is told the screen orientation (ro.audio.monitorRotation + Lenovo's
               "screen_rotation="), so it swaps left and right in upside-down landscape (tb/audiorotation.py);
+              microphone privacy and volume mute state drive the Lenovo keyboard's microphone and volume mute
+              indicators through the vendor HAL (tb/keyboardled.py, #195);
               priv-app/HTMLViewer patched and re-signed: Settings' "My device" shows the Lenovo specifications
               instead of the ones Xiaomi's server has for Xiaomi Pad 8 (tb/devicespecs.py, #192)
   system_ext  miui-services.jar patched: Xiaomi eye-care settings also drive the AOSP night display; the Lenovo
@@ -32,7 +34,7 @@ import errno, glob, json, os, re, shutil, stat, subprocess, sys, tarfile, time, 
 from pathlib import Path
 from xml.dom import minidom
 
-from . import audiorotation, devicespecs, face, layout, micmute, miuicamera, miuiinput, miuiservices, penrate
+from . import audiorotation, devicespecs, face, keyboardled, layout, micmute, miuicamera, miuiinput, miuiservices, penrate
 from .vendor import DISPLAYFEATURE_VERSIONS, PEN_FEATURES
 from .backup import file_sha256
 from .sources import WORK, SourceError
@@ -573,6 +575,29 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False, face_apk=None, wit
     else:
         print(f'  ⚠ 屏幕方向通知补丁跳过（{ar["reason"]}）：倒着横拿时左右声道是反的', flush=True)
         changes['system'].append(f'屏幕方向通知补丁跳过：{ar["reason"]}')
+    # The Lenovo keyboard exposes neither mute indicator as a Linux LED, but Lenovo's original vendor HAL can set
+    # both through /sys/.../soc:lenovo_kb/keyboard_status (type 2 is volume mute, type 3 is microphone mute).
+    # AOSP's KeyboardLedController reacts to microphone privacy and stream mute changes; pass both states to the
+    # HAL and make the volume-mute receiver / query use the real music stream (#195).
+    print('  system：联想键盘麦克风/音量静音指示灯（音频状态 → Lenovo HAL → keyboard_status）…', flush=True)
+    led = keyboardled.build(sjar, sjar + '.tb710fu')
+    if led['patched']:
+        os.replace(sjar + '.tb710fu', sjar)
+        sfw = os.path.dirname(sjar)
+        stale = [sjar + '.fsv_meta', sjar + '.prof', sjar + '.prof.fsv_meta']
+        for arch in glob.glob(os.path.join(sfw, 'oat', '*')):
+            stale += [os.path.join(arch, f'services.{x}{m}') for x in ('odex', 'vdex', 'art') for m in ('', '.fsv_meta')]
+        led['removed'] = sorted(os.path.relpath(f, S.root) for f in stale if os.path.isfile(f))
+        for f in stale:
+            if os.path.isfile(f):
+                os.remove(f)
+        changes['system'].append('framework/services.jar：KeyboardLedController 把麦克风隐私状态和媒体音量静音状态同步到 '
+                                 '联想原厂 HAL 的 setKeyboardStatus(3/2, 1/0)，由 keyboard_status 控制麦克风/音量静音灯'
+                                 f'（{led["dex"]}，tools/tb/keyboardled.py）#195'
+                                 + ('，去掉旧的 ' + '、'.join(led['removed']) if led['removed'] else ''))
+    else:
+        print(f'  ⚠ 联想键盘麦克风/音量静音灯补丁跳过（{led["reason"]}）：指示灯不会跟随音频状态', flush=True)
+        changes['system'].append('联想键盘麦克风/音量静音灯补丁跳过：' + led.get('reason', '未知原因'))
     # "My device" in Settings: the Lenovo specifications instead of the ones Xiaomi's server has for Xiaomi Pad 8 (#192)
     print('  system：设置“我的设备”显示联想的规格（apktool 解包 HTMLViewer 的 dex → 补丁 → 重新打包签名）…', flush=True)
     hv = os.path.join(S.root, devicespecs.REL)
@@ -769,7 +794,7 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False, face_apk=None, wit
 
     # images
     res = {'xiaomi': xiaomi_dir, 'version': info['version'], 'find_device': keep_finddevice, 'debug': debug,
-           'changes': changes, 'fps144': bool(fps144), 'face_unlock': bool(face_src), 'miuicamera': where, 'miuiservices': ms, 'miuiinput': mi, 'penrate': pr, 'audiorotation': ar, 'devicespecs': ds,
+           'changes': changes, 'fps144': bool(fps144), 'face_unlock': bool(face_src), 'miuicamera': where, 'miuiservices': ms, 'miuiinput': mi, 'penrate': pr, 'audiorotation': ar, 'keyboardled': led, 'devicespecs': ds,
            'images': {}}
     for st in (S, P) + ((E,) if e_changed else ()):
         print(f'  打包 {st.name}（EROFS lz4hc）…', flush=True)
