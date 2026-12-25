@@ -67,7 +67,7 @@
 | 右侧侧滑返回 | 右边缘触摸坐标头几帧卡在最大值，小米输入分发误判成竖直滑动交给应用；`libmiinputflinger` 竖直判定加 20 px 下限 | #141 |
 | WPS Office PC | 移植小米 PC 引擎（chroot Linux 用户空间 + 服务 + SELinux 策略）到 vendor，取自同一个小米包（vendor 多约 480 MB）；首次打开要等几分钟拷贝程序镜像；联想 2.5.02.089 的 vendor 上替换联想自己 PC 引擎的 `/dev/shm` 标签 | #137 #158 |
 | 144 Hz 下手写笔 | 屏幕硬件只在 60 / 120 Hz 感应主动笔：照联想原厂在笔靠近或落笔时临时切到 120 Hz，停笔 10 秒恢复。90 Hz 下屏幕完全感应不到笔，照联想原厂从设置里去掉（升级前选了 90 Hz 的，打开一次设置里的屏幕刷新率页面就会改成 144 Hz） | #161 |
-| 原装键盘麦克风静音键 | 按小米 `Generic.kl` 生成联想键盘按键映射（`KEYCODE_MUTE`）；照联想原厂打开系统的麦克风开关，按下切换麦克风隐私开关并提示（参考平板模拟按键验证；键盘上的指示灯不亮） | #170 #185 |
+| 原装键盘麦克风静音键与指示灯 | 按小米 `Generic.kl` 生成联想键盘按键映射（`KEYCODE_MUTE`）；照联想原厂打开系统的麦克风开关，按下切换麦克风隐私开关并提示；麦克风隐私状态经原厂 Lenovo HAL 同步到键盘的麦克风静音指示灯（`setKeyboardStatus(3, …)`）。音量一键静音状态也经同一个 HAL 同步到音量静音指示灯（`setKeyboardStatus(2, …)`，静音亮、取消静音灭）。`OS4.0.12.0.XPZCNXM` 的原装 IIC `17ef:6271` 键盘上，麦克风侧（实体键、快捷开关与 Toast）和音量侧（实体键两个方向）均已真机验证 | #170 #185 #195 |
 | 原装键盘分屏键 | keylayout 把 HID `0x0c0395` 映射为 `WINDOW`（171）；`miui-services.jar` 的 `KeyboardCombinationManagerStubImpl.interceptKey` 直接识别并触发原生 `launch_split_screen_to_left`。真机验证实体分屏键进入分屏，键盘源 `WINDOW` 注入在米家、小米社区主页也通过 | #188 |
 | 原装键盘放大窗口键 | keylayout 把 HID `0x0c0394` 映射为 `FULLSCREEN`（`KEYCODE_FULLSCREEN` = 325）；`miui-services.jar` 的 `KeyboardCombinationManagerStubImpl.interceptKey` 让单键直接触发原生 `launch_app_full_window`（与 Meta+上方向键同一条），把自由窗口/分屏放大回全屏。已真机验证实体键 `keyCode:325`（deviceId 9）→ `shortcut:0+325 ... result:true`，ADB 注入也通过 | #188 |
 | 原装键盘 AI 键 | keylayout 把 HID `0x0c0398` 映射为 `MI_AI`（`KEYCODE_MI_AI` = 690），并打开 `input_shortcut_support_ai_key`；小米原生 `MiAiKeyRule` 处理：单击默认小爱记忆，长按默认语音笔记。真机验证实体键 `keyCode:690`，用户确认正常；首次使用需在平板上完成引导/授权 | #194 |
