@@ -56,9 +56,15 @@ KEYBOARD_KL = ('Vendor_17ef_Product_6271.kl',  # Lenovo Keyboard Pack, IIC 17ef:
 #            KeyboardCombinationManagerStubImpl to call native launch_app_full_window (Meta+Up) (#188)
 #   WINDOW - split-screen key; bare KEYCODE_WINDOW (171) normally does nothing. miuiservices patches
 #            KeyboardCombinationManagerStubImpl to consume it and call native launch_split_screen_to_left (#188)
+#   MI_AI  - AI key; Xiaomi's label for KEYCODE_MI_AI (690). MiuiKeyShortcutRuleManager only registers the
+#            690 single-key rule when AI_KEY_FEATURE is true; MiAiKeyRule then runs the native XiaoAi action (#188)
 EXTRA_KEYS = (('0x0c0391', 'MUTE'),
               ('0x0c0394', 'FULLSCREEN'),
-              ('0x0c0395', 'WINDOW'))
+              ('0x0c0395', 'WINDOW'),
+              ('0x0c0398', 'MI_AI'))
+# MiuiKeyShortcutRuleManager only registers the KEYCODE_MI_AI single-key rule when this custom feature is true.
+# The imported tablet image leaves it unset (default false) while its shortcut config already has the 690 rule.
+AI_KEY_FEATURE = 'input_shortcut_support_ai_key'
 OVERLAYS = ('TB710FUTetheringOverlay.apk', 'TB710FUConnectivityOverlay.apk')
 MTIME = 1230768000
 
@@ -214,58 +220,113 @@ def edit_lines(path, fn):
     open(path, 'w', encoding='utf-8', errors='surrogateescape').write('\n'.join(out) + '\n')
 
 
-def use_lenovo_pen_hid(system, product):
-    """Apply both framework-side overrides, or return the reason for skipping them."""
+def apply_product_feature_overrides(system, product):
+    """Apply the framework-side custom feature overrides.
+
+    The four pen MIPP flags and the AI-key feature are validated separately: an invalid AI entry only skips the
+    AI key (the pen flags are still written), and an invalid pen entry only skips the pen flags. Returns
+    (pen_skip, ai_skip): None when that feature was applied, otherwise the reason it was skipped.
+    """
     path = Path(product.root).resolve() / 'etc/cust_features/device_features.xml'
     if path.resolve() != path:
-        return 'product 配置路径含符号链接'
+        reason = 'product 配置路径含符号链接'
+        return reason, reason
     try:
         features = path.read_bytes()
     except FileNotFoundError:
-        return '没有 product/etc/cust_features/device_features.xml'
+        reason = '没有 product/etc/cust_features/device_features.xml'
+        return reason, reason
 
     # Match real XML elements (comments and whitespace can vary between releases).
     with minidom.parseString(features) as doc:
         if doc.documentElement.tagName != 'cust_features':
-            return 'product 配置的 XML 根元素不匹配'
-        entries = doc.getElementsByTagName('bool')
-        for name in PEN_FEATURES:
-            matches = [e for e in entries if e.getAttribute('name') == name]
-            if len(matches) != 1:
-                return f'{name} 匹配到 {len(matches)} 项'
-            entry = matches[0]
+            reason = 'product 配置的 XML 根元素不匹配'
+            return reason, reason
+
+        def valid_bool(name):
+            entries = [e for e in doc.getElementsByTagName('bool') if e.getAttribute('name') == name]
+            if len(entries) != 1:
+                return None, None, f'{name} 匹配到 {len(entries)} 项'
+            entry = entries[0]
             if entry.parentNode.nodeName != 'cust_feature' or entry.parentNode.parentNode is not doc.documentElement:
-                return f'{name} 的 XML 层级不匹配'
+                return None, None, f'{name} 的 XML 层级不匹配'
             node = entry.firstChild
             if (node is None or node.nextSibling is not None or node.nodeType != node.TEXT_NODE
                     or node.data.strip() not in ('true', 'false')):
-                return f'{name} 不是预期的布尔值'
-            node.data = node.data.replace('true', 'false')
+                return None, None, f'{name} 不是预期的布尔值'
+            return entry, node, None
+
+        # Validate all four pen MIPP flags before changing any of them. A later validation failure must not leave
+        # earlier in-memory edits behind.
+        pen_nodes, pen_error = [], None
+        for name in PEN_FEATURES:
+            entry, node, reason = valid_bool(name)
+            if reason:
+                pen_error = reason
+                break
+            pen_nodes.append(node)
+        if pen_error is None:
+            for node in pen_nodes:
+                node.data = 'false'
+
+        # The AI-key flag may be absent from the donor image; if present it must be valid before it is changed.
+        ai_error = None
+        matches = [e for e in doc.getElementsByTagName('bool') if e.getAttribute('name') == AI_KEY_FEATURE]
+        if len(matches) > 1:
+            ai_error = f'{AI_KEY_FEATURE} 匹配到 {len(matches)} 项'
+        elif matches:
+            entry, node, reason = valid_bool(AI_KEY_FEATURE)
+            if reason:
+                ai_error = reason
+            else:
+                node.data = 'true'
+        else:
+            parents = [n for n in doc.documentElement.childNodes
+                       if n.nodeType == n.ELEMENT_NODE and n.nodeName == 'cust_feature']
+            if not parents:
+                ai_error = 'product 配置的 cust_features 下没有 cust_feature'
+            else:
+                entry = doc.createElement('bool')
+                entry.setAttribute('name', AI_KEY_FEATURE)
+                entry.appendChild(doc.createTextNode('true'))
+                parents[0].appendChild(entry)
         product_xml = doc.toxml(encoding='UTF-8')
 
-    # The native SKU reader opens this literal path. Preserve any donor-owned
-    # native config until its layout has been checked; never follow image symlinks.
+    # The native SKU reader and CustFeatureResolveHelper open this literal path. Preserve any donor-owned native
+    # config until its layout has been checked; never follow image symlinks. A shared-path problem skips both
+    # features; otherwise each feature keeps its own result.
     root = Path(system.root).resolve()
     native = root / 'mi_ext/product/etc/cust_features/device_features.xml'
+    shared_error = None
     if native.resolve() != native or not (root / 'mi_ext').is_dir():
-        return '原生 SKU 配置目录布局不匹配'
-    dirs = [root / 'mi_ext/product', native.parent.parent, native.parent]
-    for directory in dirs:
-        if directory.exists() and not directory.is_dir():
-            return '原生 SKU 配置路径含非目录条目'
-    if native.exists():
-        return '底包已有原生 SKU 配置，保留原文件'
+        shared_error = '原生 SKU 配置目录布局不匹配'
+    else:
+        dirs = [root / 'mi_ext/product', native.parent.parent, native.parent]
+        for directory in dirs:
+            if directory.exists() and not directory.is_dir():
+                shared_error = '原生 SKU 配置路径含非目录条目'
+                break
+        if shared_error is None and native.exists():
+            shared_error = '底包已有原生 SKU 配置，保留原文件'
+    if shared_error is not None:
+        return pen_error or shared_error, ai_error or shared_error
+    if pen_error is not None and ai_error is not None:
+        return pen_error, ai_error
 
     for directory in dirs:
         if not directory.exists():
             directory.mkdir()
             system.add(directory.relative_to(root).as_posix(), system.meta['mi_ext'])
-    overrides = ''.join(f'        <bool name="{name}">false</bool>\n' for name in PEN_FEATURES)
+    overrides = ''
+    if pen_error is None:
+        overrides += ''.join(f'        <bool name="{name}">false</bool>\n' for name in PEN_FEATURES)
+    if ai_error is None:
+        overrides += f'        <bool name="{AI_KEY_FEATURE}">true</bool>\n'
     native.write_text(f'<cust_features>\n    <cust_feature>\n{overrides}    </cust_feature>\n</cust_features>\n',
                       encoding='utf-8')
     system.add(native.relative_to(root).as_posix(), system.meta['system/etc/init/apexd.rc'], 0o100644)
     path.write_bytes(product_xml)
-    return None
+    return pen_error, ai_error
 
 
 FACE_ARRAYS = ('support_face_unlock_region_global', 'support_face_unlock_region_dom')
@@ -703,12 +764,22 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False, face_apk=None, wit
                 P.add(rel, meta['mi_ext']['product/' + rel])
                 merged += 1
     changes['product'].append(f'mi_ext/product 合并进来（{merged} 个文件）')
-    skipped = use_lenovo_pen_hid(S, P)
-    if skipped:
-        changes['product'].append(f'手写笔 HID：跳过框架侧 MIPP 配置（{skipped}）')
+    pen_skipped, ai_skipped = apply_product_feature_overrides(S, P)
+    if pen_skipped:
+        changes['product'].append(f'手写笔 MIPP：跳过（{pen_skipped}）')
     else:
-        changes['product'].append('关闭四项小米蓝牙 MIPP 功能声明')
-        changes['system'].append('在原生 SKU 解析器读取的位置安装四项手写笔配置')
+        changes['product'].append('手写笔 MIPP：已关闭四项小米蓝牙 MIPP 功能声明')
+    if ai_skipped:
+        changes['product'].append(f'AI 键特性：跳过（{ai_skipped}）')
+    else:
+        changes['product'].append(f'AI 键特性：启用 {AI_KEY_FEATURE}')
+    if pen_skipped is None or ai_skipped is None:
+        written = []
+        if pen_skipped is None:
+            written.append('四项手写笔配置')
+        if ai_skipped is None:
+            written.append('AI 键特性')
+        changes['system'].append('在原生 SKU 解析器读取的位置写入 ' + '、'.join(written) + ' 覆盖')
     miext_prop = open(os.path.join(M, 'etc', 'build.prop'), encoding='utf-8', errors='surrogateescape').read()
     edit_lines(os.path.join(P.root, 'etc', 'build.prop'),
                lambda ls: product_prop(ls, miext_prop.splitlines(), keep_finddevice, debug))
