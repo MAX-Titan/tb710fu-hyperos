@@ -32,7 +32,7 @@ SETTINGS_NAME = 'TB710FUAIKeySettingsChineseOverlay'
 SETTINGS_APK = f'overlay/{SETTINGS_NAME}.apk'
 SETTINGS_PACKAGE = 'org.tb710fu.overlay.aikeyzh.settings'
 SETTINGS_TARGET = 'com.android.settings'
-SETTINGS_LABELS = {'ai_key_settings': 'AI键'}
+SETTINGS_LABELS = {'ai_key_settings': '联想键盘AI键自定义设置'}
 
 # Only the resources shown by GestureShortcutAiKeySettingsActivity for the
 # zh-CN layout (click: launch_ai_memory / none; long press: mute, zen_mode,
