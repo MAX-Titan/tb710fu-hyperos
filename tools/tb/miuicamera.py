@@ -288,11 +288,15 @@ def patch_beauty_crash(decoded):
         with open(path, encoding='utf-8') as f:
             text = f.read()
         methods = [text[s:e] for s, e in _methods(text) if method_anchor in text[s:e]]
-        if len(methods) != 1 or methods[0].count(old) != 1 or guard not in methods[0]:
+        # whole lines only: ':goto_2' must not match ':goto_20', ':cond_13' not ':cond_130'
+        line = re.compile(r'(?m)^' + re.escape(old) + r'$')
+        has_guard = (re.search(r'(?m)^\s*' + re.escape(guard) + r'\s*$', methods[0]) if guard.startswith(':')
+                     else guard in methods[0]) if len(methods) == 1 else False
+        if len(methods) != 1 or len(line.findall(methods[0])) != 1 or not has_guard:
             raise SourceError(f'小米相机：{rel} 的美颜类型逻辑与已验证版本不符')
         body = methods[0]
         with open(path, 'w', encoding='utf-8') as f:
-            f.write(text.replace(body, body.replace(old, new)))
+            f.write(text.replace(body, line.sub(lambda m: new, body)))
         changed.append(rel)
     return changed
 
