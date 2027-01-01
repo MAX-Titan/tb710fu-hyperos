@@ -116,7 +116,7 @@ AI 键（HID `0x0c0398`）在 keylayout 里映射为 `MI_AI`（`KEYCODE_MI_AI` =
 
 开启 `input_shortcut_support_ai_key` 后，设置里会露出小米原生 AI 键设置页（`com.miui.securitycore` 的 `GestureShortcutAiKeySettingsActivity`）。`OS4.0.14.0.XPZCNXM` 的 `product/app/SecurityCoreAdd/SecurityCoreAdd.apk` 把这些页面的字符串资源（`gesture_shortcut_ai_key_*`）留成了占位符 `a`/`a1`…，而原厂 `MiuiSecurityCoreOverlay.apk` 只有 dimen/drawable/raw、没有文字翻译。`framework` 因此再加一个静态 product overlay `TB710FUAIKeyChineseOverlay.apk`（`tools/tb/aikeyzh.py`，priority 2000，target `com.miui.securitycore`），只覆盖设置页可见的中文标签（AI键 / 短按 / 长按 / 超级小爱记忆 / 语音笔记等）。设置应用里那一行入口的文字是它自己的 `com.android.settings:string/ai_key_settings`（同样是占位符 `a`），所以另有一个 `TB710FUAIKeySettingsChineseOverlay.apk`（target `com.android.settings`，priority 2000）把它改成 `联想键盘AI键自定义设置`。两者都复用 `brightness.package_overlay` 的签名打包，只改文字资源，不改 SecurityCoreAdd.apk 或 Settings.apk。
 
-## 可选精简（`framework --debloat`、`--edge-apk`）
+## 可选精简（`framework --debloat`、`--edge-apk`、`--chrome-apk`）
 
 默认构建不删任何预装应用。`framework --debloat` 按组删 product 里的应用目录（`tools/tb/debloat.py`），只写 `--debloat` 就是标了“默认”的五组；
 也可以写组名列表，例如 `--debloat=default,+games`、`--debloat=-xiaoai`。这个小米版本里没有的目录跳过并记进 `framework.json`。
@@ -148,7 +148,34 @@ AI 键（HID `0x0c0398`）在 keylayout 里映射为 `MI_AI`（`KEYCODE_MI_AI` =
 参考平板实测（`flash --stage system` 升级）：Edge 在升级后的第一次开机就从 `data-app` 装上（普通应用、可卸载），小米浏览器因为在应用商店更新过而留下；
 卸掉它以后 Edge 自动成为默认浏览器，点链接打开 Edge（第一次会弹 Edge 自己的隐私声明）。
 
-工具包菜单 `s` 设置这两项（存在 `work/build-options.json`），之后每次 `m` 构建的两个 `framework` 步骤都带上。
+`--chrome-apk <文件.apk|文件.apks>` 用用户提供的 Chrome 替换小米浏览器，与 `--edge-apk` 互斥，且不要求启用 `--debloat`。
+接受可独立安装的完整 APK，或只含平铺 APK 文件的 `.apks` ZIP（一个 base 和全部依赖分包；不接受 bundletool 的多设备变体归档）。
+工具逐个验证 `com.android.chrome`、相同 versionCode、固定证书 SHA256、有效签名，以及仅 arm64-v8a 的原生库；
+`requiredSplitTypes`、`uses-split` 和 `configForSplit` 的依赖必须齐全，不支持需要外部 TrichromeLibrary 的版本。
+证书固定值来自已核对的用户样本 Chrome 159.0.8154.112（`tools/tb/chrome.py`）。不合并、不重签任何 APK。
+
+分包放在 `product/data-app/split-Chrome/`：`base.apk`、`split_chrome.apk`、`split_on_demand.apk` 和所提供的配置分包。
+这是维护者阅读 OS4.0.12/4.0.14 的旧 `PreinstallApp` 得出的建议（#287）：只有以 `split-` 开头的目录才会复制全部组件；
+普通 `Chrome/` 目录只会识别 `Chrome.apk`，因此仅用于独立 APK。
+
+实测首发 API 35 的 TB710FU 会启用新版 `MiuiPreinstallHelper`（条件为 `DEVICE_INITIAL_SDK_INT > 33`），
+平台 legacy 列表默认为空，分包会直接从 `/product/data-app` 运行，Chrome 报原生库 namespace 不可访问而闪退；
+同一套完整四分包用 PackageInstaller 装到 `/data/app/` 后网页及重开正常。
+选择 Chrome 时，构建在 `miui-services.jar` 的 `MiuiPlatformPreinstallConfig` 中只注册本次 Chrome 的精确目录到 legacy 列表，
+并同步 `needLegacyPreinstall` 的路径及包名判断，沿用系统已有的整目录复制、签名/版本比较、历史记录和失败恢复。
+系统在首次开机将 APK 原字节复制到 `/data/app/`，产品目录只保留安装源，不修改原生库或放宽隔离。
+两处补丁锚点或 dex 布局不符即停止 Chrome 构建；未选择 Chrome 时不加此补丁。
+2027-01-02 在 TB710FU / OS4.0.14.0.XPZCNXM 上清数据首启验证通过：Chrome 159.0.8154.112（815411204）的
+base、chrome、on_demand、config.zh 四组件均自动安装到 `/data/app/`，大小及 SHA256 与原始 APKS 一致，
+没有补装 APK；可设为默认浏览器、打开网页，强制结束后冷启动正常，检查时没有 Chrome 崩溃记录。
+这是该设备、系统和四分包组合的验证，不覆盖独立 APK、其他版本或升级迁移。
+升级沿用原有版本策略，不承诺把旧的同版本 product 安装自动迁移；验证新流程需清数据首启。
+`framework.json` 记录复制策略及每个 APK 的名称、split、字节数和 SHA256；`package` 拒绝旧的无复制策略记录，要求 find / nofind 的全部 Chrome 组件一致。
+
+升级时，已在应用商店更新过的小米浏览器可能继续留在 `/data/app`，需要用户卸载；默认浏览器选择也可能需要在系统设置中改为 Chrome。
+浏览器 APK 由用户提供，本仓库不下载或分发。
+
+工具包菜单 `s` 设置精简和浏览器选项（存在 `work/build-options.json`），之后每次 `m` 构建的两个 `framework` 步骤都带上。
 
 ## 下一步
 
