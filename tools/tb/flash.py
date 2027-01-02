@@ -96,6 +96,13 @@ def load_package(pkg):
     return m
 
 
+def refuse_find_only(m, action):
+    """Stages that need the nofind variant must not start from a find-only package."""
+    if m.get('find_only'):
+        raise SourceError(f'{action}需要完整刷机包（同时含带和不带查找设备两套）。这个刷机包只含带查找设备的一套，'
+                          '只能用于不保数据升级（flash --stage upgrade）或 system --variant find；请重新构建完整包')
+
+
 def device_backup(serial, table, backup_dir=None):
     """The latest complete backup of this tablet whose partition table equals the current one, fully verified."""
     root = os.path.join(WORK, 'backup')
@@ -579,6 +586,22 @@ def recorded_package(pkg_id):
     return None
 
 
+def upgrade_base_plan(m, slot):
+    """Boot-chain files to compare with the tablet during an upgrade.
+
+    Full packages carry them in plan.first. A find-only package has no first plan, but still has the common
+    boot-chain images and (on stock ABL tablets) abl.img to compare and update."""
+    base = m['plan'].get('first')
+    if base is not None:
+        return base
+    if not m.get('find_only'):
+        raise SourceError('manifest 里没有第一阶段写入计划，也不是只含查找设备的升级包：重新 package')
+    base = {f'{n}{slot}': f'{n}.img' for n in BOOT_CHAIN if n != 'vbmeta_system'}
+    if m['device'].get('abl'):
+        base[f'abl{slot}'] = 'abl.img'
+    return base
+
+
 def upgrade_plan(src, pkg, m, slot, rec):
     """What `upgrade` writes: the Find Device super + vbmeta_system, and the boot chain images that differ.
     Returns (plan, version on the tablet, baseline fingerprint).
@@ -644,13 +667,14 @@ def upgrade_plan(src, pkg, m, slot, rec):
     variant = m['plan']['after_setup']
     plan = dict(variant)
     abl_part = f'abl{slot}'
+    base_plan = upgrade_base_plan(m, slot)
     if m['device'].get('abl'):
-        f = m['files'][m['plan']['first'][abl_part]]
+        f = m['files'][base_plan[abl_part]]
         cur = hashlib.sha256(src.read_range(abl_part, 0, f['bytes'])).hexdigest()
         if cur != abl_mod.PINNED['sha256']:
             raise SourceError(f'平板上的 {abl_part} 不是第一阶段写的 CN 279 abl：不能只升级，按 first 重刷')
     same = []
-    for d, f in m['plan']['first'].items():
+    for d, f in base_plan.items():
         if d in plan or d in (abl_part, f'vbmeta_system{slot}', 'super'):
             continue
         info = m['files'][f]
@@ -689,6 +713,8 @@ def run(src, pkg, stage, backup_dir=None, dry_run=False, assume_yes=False, varia
         return adopt(src, pkg, backup_dir, dry_run, assume_yes)
     refuse_with_freedom(src, f'flash --stage {stage} ')
     m = load_package(pkg)
+    if stage in ('first', 'after-setup'):
+        refuse_find_only(m, f'flash --stage {stage} ')
     dev = m['device']
     slot = dev['slot']
     precheck(src, dev.get('chip_serial'), slot)
@@ -1082,6 +1108,8 @@ def system_root_vbmeta(top_blob, pkg_top, names, out):
 def run_system(src, pkg, backup_dir=None, dry_run=False, assume_yes=False, variant=None):
     """Stage system: Android next to ArmadaOS Freedom gets a new super + vbmeta_system; the boot chain stays."""
     m = load_package(pkg)
+    if variant == 'nofind':
+        refuse_find_only(m, 'flash --stage system --variant nofind ')
     dev = m['device']
     slot = dev['slot']
     serial = dev.get('chip_serial')
@@ -1104,6 +1132,7 @@ def run_system(src, pkg, backup_dir=None, dry_run=False, assume_yes=False, varia
     rec_variant = variant
     find = rec.get('find', rec['stage'] != 'first') if variant is None else variant == 'find'
     variant = 'find' if find else 'nofind'
+    refuse_find_only(m, 'flash --stage system（不带查找设备）')
     new_v, old_v = m['inputs']['xiaomi'].get('version'), rec.get('version')
     if old_v and version_key(new_v) and version_key(old_v):
         if version_key(new_v) < version_key(old_v):

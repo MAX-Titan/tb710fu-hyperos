@@ -171,6 +171,8 @@ python3 tools/tb710fu.py bootchain --framework-dir work/build/framework/<版本>
 python3 tools/tb710fu.py package
 ```
 
+只做不保数据升级、不需要清数据重刷时，可以省略 `framework --no-finddevice` 和对应的 bootchain，最后运行 `python3 tools/tb710fu.py package --find-only`。这样只会生成带查找设备的一套镜像；`manifest.json` 记 `find_only: true`，没有 `plan.first`，`flash --stage first`、`--stage after-setup` 和 `system --variant nofind` 会直接拒绝，`upgrade`、认领和 `system --variant find` 照常可用。Windows 工具包在菜单 **s** 选择“不保数据升级”后会自动使用这条构建路径。
+
 - **输出**：`work/out/<小米版本>-<芯片序列号>/`：
   - 共用的 boot、init_boot、dtbo、vendor_boot、vbmeta；
   - `super_nofind.img` + `vbmeta_system_nofind.img`：开机向导用，不带"查找设备"；
@@ -180,12 +182,12 @@ python3 tools/tb710fu.py package
 - **vbmeta / vbmeta_system 补零写入**：这两个分区只有一个裸 AVB 镜像（8 KiB 左右），分区是 64 KiB。`flash`、`restore-stock`
   写它们时补零到整个分区，否则原来更长的 vbmeta（例如原厂 495 的 8512 字节）的尾部会留在新镜像后面；
   ArmadaOS Freedom 安装器原地重签时不允许覆盖非零字节，会报 `AVB metadata growth would overwrite non-empty partition data`。
-- **一致性检查**：两份启动链除了 product 和 vbmeta_system，其余必须逐字节相同。为此构建是可重复的：hashtree 的 salt 由分区名和芯片序列号算出，EROFS 的 UUID 由版本和分区名算出，打包时间固定。
+- **一致性检查**：完整包要求两份启动链除了 product 和 vbmeta_system，其余必须逐字节相同；find-only 包只校验 find 这一份。为此构建是可重复的：hashtree 的 salt 由分区名和芯片序列号算出，EROFS 的 UUID 由版本和分区名算出，打包时间固定。
 - **manifest.json**：
   - 每个文件的 sha256；
   - 输入：小米版本和指纹、联想来源和指纹；
   - 绑定的设备：芯片序列号、HWID、OEM 公钥哈希、槽、回滚索引、super 大小；
-  - 刷入计划 `plan`：第一次写哪些、向导后写哪些、哪些分区永远不写。
+  - 刷入计划 `plan`：完整包包含第一次写哪些、向导后写哪些、哪些分区永远不写；find-only 包没有 `plan.first`，只含 `after_setup`，由 `find_only` 标记。
 - **实测**：CN 414 + yupei OS4.0.5.0，完整流程（两份框架侧、两份启动链、打包）13 分钟。
 - **可重复**：同样的输入，两次构建出来的每个镜像（`*.img`）逐字节相同；`manifest.json` 里有构建时间（`created`），只有它会变。e2fsprogs 的时间用 `E2FSPROGS_FAKE_TIME`、`E2FSCK_TIME` 固定。
 
@@ -217,7 +219,7 @@ python3 tools/tb710fu.py restore                      # 出问题时：用这台
   - 有这台平板的完整备份：芯片序列号一致、已完成、分区表和现在一致、含全部唯一数据分区，所有文件按记录核对 sha256；
   - `flash` 的写入目标只能是当前槽的 `boot`、`init_boot`、`dtbo`、`vendor_boot`、`vbmeta`、`vbmeta_system` 和 `super`，原厂 495 再加当前槽的 `abl`（见上）（`restore` 另外写回 `recovery` 和 `abl`，见下）；按名字在现在的 GPT 里定位，名字必须只出现一次，扇区不能和唯一数据分区重叠，各个目标之间也不能重叠，长度不能超过分区；
   - 第二阶段要同时满足：这台电脑上有这个刷机包第一阶段**全部写完**的记录（`work/flash/<芯片序列号>.json`，第一阶段完全成功才写）、平板上的 `vbmeta_system` 和 super 开头 1 MiB 正是第一阶段写的那份，并且你确认开机向导已经完成；
-  - 升级（`--stage upgrade`）要同时满足：这台电脑上有这台平板两阶段都刷完（或上一次升级完）的记录，并且平板上的 `vbmeta_system` 和 super 开头 1 MiB 正是那次写的（记录里存了指纹；升级中断过时，正在写的新包的指纹也认；没有指纹的旧记录按它所指的刷机包核对——`package` 重建同一版本、替换掉那个包之前，会把它的指纹存到 `work/flash/packages/<manifest 的 sha256>.json`）；刷机包的小米版本不比记录里的旧（只往新版本迁移数据；同一版本带新修复的重建可以），版本号后面的机型 / 地区代码（如 `XPZCNXM`）一样；平板上的 `abl` 已经是第一阶段写的 CN 279（原厂 495 的平板）。写带查找设备的 `vbmeta_system` 和 super，启动链里和平板上逐字节不同的镜像一起写，相同的不写；不清数据。升级第一次写入前就把记录的版本提到新版本，中断后不能再用旧包“升级”回去。`restore`、`restore-stock` 在第一次写入前删掉这条记录，之后 `upgrade` 会拒绝；
+  - 升级（`--stage upgrade`）要同时满足：这台电脑上有这台平板两阶段都刷完（或上一次升级完）的记录，并且平板上的 `vbmeta_system` 和 super 开头 1 MiB 正是那次写的（记录里存了指纹；升级中断过时，正在写的新包的指纹也认；没有指纹的旧记录按它所指的刷机包核对——`package` 重建同一版本、替换掉那个包之前，会把它的指纹存到 `work/flash/packages/<manifest 的 sha256>.json`）；刷机包的小米版本不比记录里的旧（只往新版本迁移数据；同一版本带新修复的重建可以），版本号后面的机型 / 地区代码（如 `XPZCNXM`）一样；平板上的 `abl` 已经是第一阶段写的 CN 279（原厂 495 的平板）。写带查找设备的 `vbmeta_system` 和 super，启动链里和平板上逐字节不同的镜像一起写，相同的不写；不清数据。只含 find 的升级包（`manifest.find_only`）同样可以升级，公共启动链镜像仍从包里的文件和可选 `abl.img` 比较。升级第一次写入前就把记录的版本提到新版本，中断后不能再用旧包“升级”回去。`restore`、`restore-stock` 在第一次写入前删掉这条记录，之后 `upgrade` 会拒绝；
   - 本机磁盘要放得下 super 的读回。
 - **确认**：打印计划（分区 ← 文件、sha256，第一阶段还列出要清零的 `metadata` 整个、`userdata` 前 64 MiB）后要输入 `flash`；第一阶段再单独输入 `wipe` 同意清数据，第二阶段先输入 `setup-done` 确认向导已完成，升级先输入 `upgrade`（userdata 不能回滚：升级后开不了机只能清数据重刷；`restore` 写回的旧系统用不了新系统迁移过的数据，写回后同样要清数据）。所有确认都在第一次写入之前，任何一个不同意就什么都不写。`restore` 要输入 `restore`。命令行没有跳过确认的办法。
 - **读回**：每个文件写之前再按 manifest / backup.json 的记录核对一次 sha256；每写一个分区立刻读回比对，不一致就停在那里，**不复位**，平板留在 9008。写完后重新读 GPT，分区表和各分区的属性（flags，决定启动哪个槽）都要和写之前一样。没有跳过读回的选项。

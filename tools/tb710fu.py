@@ -205,7 +205,7 @@ def cmd_restore_stock(a):
 
 def cmd_package(a):
     try:
-        out, m = package.build(a.find, a.nofind, allow_debug=a.allow_debug)
+        out, m = package.build(a.find, a.nofind, allow_debug=a.allow_debug, find_only=a.find_only)
     except sources.SourceError as e:
         sys.exit(f'\n{e}')
     return 0 if package.report(out, m) else 1
@@ -280,9 +280,12 @@ def main():
     l.add_argument('source', nargs='?', default=None,
                    help='不写就用仓库自带的 firmware/lenovo-cn-279/abl.elf；也可以是联想官方 CN 17.0.04.279 线刷包'
                         '（.7z / .zip / 文件夹）或 abl 镜像')
-    k = sub.add_parser('package', help='打成这台平板的刷机包（带/不带查找设备两个 super + manifest）')
+    k = sub.add_parser('package', help='打成这台平板的刷机包（默认带/不带查找设备两套；--find-only 只打升级用的一套）')
     k.add_argument('--find', help='带查找设备的 bootchain 输出目录（默认最新）')
     k.add_argument('--nofind', help='不带查找设备的 bootchain 输出目录（默认最新）')
+    k.add_argument('--find-only', action='store_true',
+                   help='只打包带查找设备的一套，跳过 nofind 的 super 和 vbmeta_system（用于不清数据升级；'
+                        '不能用于 first、after-setup 或 system nofind）')
     k.add_argument('--allow-debug', action='store_true',
                    help='允许调试版框架（framework --debug：adb 免授权，只用于排查启动问题）')
     for name, helptext in (('flash', '9008 写入刷机包（先列计划、要确认，每次写入都读回核对）'),

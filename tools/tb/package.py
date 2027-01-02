@@ -1,8 +1,9 @@
-"""package: the flash package for one tablet, from two bootchain builds (with and without Find Device).
+"""package: the flash package for one tablet, normally from two bootchain builds (with and without Find Device).
 
 Output: work/out/<Xiaomi version>-<chip serial>/
   boot.img init_boot.img dtbo.img vendor_boot.img vbmeta.img      written to the device's current slot
-  vbmeta_system_nofind.img + super_nofind.img                     first boot / setup wizard (no Find Device app)
+  vbmeta_system_nofind.img + super_nofind.img                     first boot / setup wizard (no Find Device app);
+                                                                   omitted by --find-only
   vbmeta_system_find.img   + super_find.img                       after the setup wizard
   abl.img                  only when the device's ABL is Lenovo's stock ZUXOS 1.5.04.495 (verifies with Lenovo's key):
                            the CN 17.0.04.279 ABL (abl.py; the repository copy unless `tb710fu.py abl` chose one), written to the current slot in the first stage
@@ -11,6 +12,9 @@ Output: work/out/<Xiaomi version>-<chip serial>/
 super holds the current slot's logical partitions (the other slot's are empty); it is written from the start
 of the super partition and only as far as its contents go. Each super is read back: every partition's bytes
 must match the image it came from.
+
+--find-only packs just the Find Device variant, for a data-preserving upgrade. It does not need or create the nofind
+bootchain, images or write plan; manifest.find_only marks it so flash can refuse the stages that need both.
 """
 import glob, hashlib, json, os, re, shutil, sys, tempfile, time
 
@@ -53,11 +57,20 @@ def pick(find):
     return sorted(c)[-1][1] if c else None
 
 
-def build(find_dir=None, nofind_dir=None, allow_debug=False):
-    find_dir, nofind_dir = find_dir or pick(True), nofind_dir or pick(False)
-    if not find_dir or not nofind_dir:
-        raise SourceError('要两份启动链：tb710fu.py framework 和 framework --no-finddevice，各自再跑 bootchain')
-    bc = {k: json.load(open(os.path.join(d, 'bootchain.json'))) for k, d in (('find', find_dir), ('nofind', nofind_dir))}
+def build(find_dir=None, nofind_dir=None, allow_debug=False, find_only=False):
+    if find_only and nofind_dir:
+        raise SourceError('--find-only 只打包带查找设备的版本，不能再指定 --nofind')
+    find_dir = find_dir or pick(True)
+    if find_only:
+        if not find_dir:
+            raise SourceError('要带查找设备的启动链：tb710fu.py framework 和 bootchain')
+        nofind_dir = None
+    else:
+        nofind_dir = nofind_dir or pick(False)
+        if not find_dir or not nofind_dir:
+            raise SourceError('要两份启动链：tb710fu.py framework 和 framework --no-finddevice，各自再跑 bootchain')
+    dirs = [('find', find_dir)] if find_only else [('find', find_dir), ('nofind', nofind_dir)]
+    bc = {k: json.load(open(os.path.join(d, 'bootchain.json'))) for k, d in dirs}
     for k in bc:
         rec = bc[k].get('input_records')
         if not rec:
@@ -68,31 +81,34 @@ def build(find_dir=None, nofind_dir=None, allow_debug=False):
                 raise SourceError(f'{k} 的启动链构建之后，{what} 又重新构建过（{j} 变了）：'
                                   f'启动链里还是旧的 {what}，重跑那份 bootchain 再 package')
     fwv = {k: json.load(open(os.path.join(bc[k]['inputs']['framework'], 'framework.json'))) for k in bc}
-    if bc['find']['device'] != bc['nofind']['device'] or bc['find']['rollback'] != bc['nofind']['rollback']:
-        raise SourceError('两份启动链不是同一台设备的')
-    if fwv['find']['version'] != fwv['nofind']['version']:
-        raise SourceError('两份启动链要同一个小米版本')
+    if not find_only:
+        if bc['find']['device'] != bc['nofind']['device'] or bc['find']['rollback'] != bc['nofind']['rollback']:
+            raise SourceError('两份启动链不是同一台设备的')
+        if fwv['find']['version'] != fwv['nofind']['version']:
+            raise SourceError('两份启动链要同一个小米版本')
     debug = [k for k in fwv if fwv[k].get('debug')]
     if debug and not allow_debug:
         raise SourceError(f'{"、".join(debug)} 是调试版框架（ro.adb.secure=0、ro.debuggable=1：任何人插 USB 都能用 adb）。'
                           '只在排查启动问题时用，确实要打包就加 --allow-debug')
-    if fwv['find']['find_device'] is not True or fwv['nofind']['find_device'] is not False:
-        raise SourceError(f'--find 要带查找设备的启动链、--nofind 要不带的（现在 find={fwv["find"]["find_device"]}，'
-                          f'nofind={fwv["nofind"]["find_device"]}）：两个目录是不是传反了')
+    if fwv['find']['find_device'] is not True:
+        raise SourceError(f'find 要带查找设备的启动链（现在 find={fwv["find"]["find_device"]}）：目录是不是传反了')
+    if not find_only and fwv['nofind']['find_device'] is not False:
+        raise SourceError(f'nofind 要不带查找设备的启动链（现在 nofind={fwv["nofind"]["find_device"]}）：目录是不是传反了')
     face = {k: bool(fwv[k].get('face_unlock')) for k in fwv}
-    if face['find'] != face['nofind']:
+    if not find_only and face['find'] != face['nofind']:
         raise SourceError(f'两份框架一份带人脸解锁、一份不带（find={face["find"]}，nofind={face["nofind"]}）：'
                           '多半是其中一次没下载到人脸 APK，重跑那一次 framework 和对应的 bootchain')
     trim = {k: (sorted(fwv[k].get('debloat') or {}),
                 (fwv[k].get('edge') or {}).get('sha256'),
                 chrome.identity(fwv[k].get('chrome'))) for k in fwv}
-    if trim['find'] != trim['nofind']:
+    if not find_only and trim['find'] != trim['nofind']:
         raise SourceError(f'两份框架的精简选项不同（find：{trim["find"]}，nofind：{trim["nofind"]}）：'
                           '两次 framework 要用同样的 --debloat / --edge-apk / --chrome-apk，重跑其中一次和对应的 bootchain')
-    for n in COMMON + ('vendor', 'odm', 'vendor_dlkm', 'system_dlkm', 'system', 'system_ext'):
-        a, b = bc['find']['images'][n]['sha256'], bc['nofind']['images'][n]['sha256']
-        if a != b:
-            raise SourceError(f'两份启动链的 {n} 不同（应该只有 product 和 vbmeta_system 不同）')
+    if not find_only:
+        for n in COMMON + ('vendor', 'odm', 'vendor_dlkm', 'system_dlkm', 'system', 'system_ext'):
+            a, b = bc['find']['images'][n]['sha256'], bc['nofind']['images'][n]['sha256']
+            if a != b:
+                raise SourceError(f'两份启动链的 {n} 不同（应该只有 product 和 vbmeta_system 不同）')
     # 144 Hz (#97): framework offers it only for the verified Xiaomi version; it works only when vendor really
     # installed the displayfeature HAL from that same imported package
     if fwv['find'].get('fps144'):
@@ -116,8 +132,10 @@ def build(find_dir=None, nofind_dir=None, allow_debug=False):
     dev = bc['find']['device']
     if prof['device'].get('chip_serial') != dev.get('chip_serial'):
         raise SourceError('设备档案和启动链不是同一台设备（芯片序列号不同）')
-    slots = {bc['find']['slot'], bc['nofind']['slot'], prof['slot']}
+    slots = {bc['find']['slot'], prof['slot']} | (set() if find_only else {bc['nofind']['slot']})
     if len(slots) != 1:
+        if find_only:
+            raise SourceError(f'槽位不一致：find {bc["find"]["slot"]}、设备档案 {prof["slot"]}：按设备当前槽重建启动链')
         raise SourceError(f'槽位不一致：find {bc["find"]["slot"]}、nofind {bc["nofind"]["slot"]}、设备档案 {prof["slot"]}'
                           '：按设备当前槽重建启动链')
     norm = lambda r: {int(k): int(v) for k, v in r.items()}       # noqa: E731
@@ -144,7 +162,7 @@ def build(find_dir=None, nofind_dir=None, allow_debug=False):
     tmp = tempfile.mkdtemp(prefix=f'.{tag}-new-', dir=root)
     old = None
     try:
-        manifest = _assemble(tmp, bc, fwv, prof, dev, slot, super_size, find_dir, nofind_dir)
+        manifest = _assemble(tmp, bc, fwv, prof, dev, slot, super_size, find_dir, nofind_dir, find_only)
         if os.path.exists(final):
             from .flash import remember_package
             remember_package(final)         # flash records made before fingerprints name the package being replaced
@@ -169,7 +187,20 @@ def copy_checked(src, dest, want):
         raise SourceError(f'{src} 和 bootchain.json 的记录不一致（文件被改过或损坏）：重跑 bootchain')
 
 
-def _assemble(out, bc, fwv, prof, dev, slot, super_size, find_dir, nofind_dir):
+def write_plan(slot, abl, find_only):
+    """The write plans in manifest.json. A find-only package has no first plan: it cannot do a clean flash."""
+    plan = {
+        'after_setup': {f'vbmeta_system{slot}': 'vbmeta_system_find.img', 'super': 'super_find.img'},
+        'never': list(UNIQUE),
+    }
+    if not find_only:
+        plan = {'first': {f'{n}{slot}': f'{n}.img' for n in COMMON} |
+                         ({f'abl{slot}': 'abl.img'} if abl else {}) |
+                         {f'vbmeta_system{slot}': 'vbmeta_system_nofind.img', 'super': 'super_nofind.img'}, **plan}
+    return plan
+
+
+def _assemble(out, bc, fwv, prof, dev, slot, super_size, find_dir, nofind_dir, find_only):
     files = {}
     for n in COMMON:
         copy_checked(os.path.join(find_dir, f'{n}.img'), os.path.join(out, f'{n}.img'), bc['find']['images'][n])
@@ -187,7 +218,8 @@ def _assemble(out, bc, fwv, prof, dev, slot, super_size, find_dir, nofind_dir):
         abl = {'replace': True, 'before_sha256': now['sha256'], 'after_sha256': info['sha256'],
                'source': info['source']}
     supers = {}
-    for k, d in (('nofind', nofind_dir), ('find', find_dir)):
+    variants = [('find', find_dir)] if find_only else [('nofind', nofind_dir), ('find', find_dir)]
+    for k, d in variants:
         copy_checked(os.path.join(d, 'vbmeta_system.img'), os.path.join(out, f'vbmeta_system_{k}.img'),
                      bc[k]['images']['vbmeta_system'])
         files[f'vbmeta_system_{k}.img'] = None
@@ -226,17 +258,15 @@ def _assemble(out, bc, fwv, prof, dev, slot, super_size, find_dir, nofind_dir):
             'lenovo': {'source': lenovo.get('source'), 'package': lenovo.get('package'),
                        'system': next(iter(fingerprints(lenovo.get('partitions', {}).get('system', {})
                                                         .get('props', {}))), None)},
-            'bootchain': {'find': find_dir, 'nofind': nofind_dir}, 'verity': bc['find']['verity'],
-            'debug': bool(fwv['find'].get('debug') or fwv['nofind'].get('debug'))},
+            'bootchain': {'find': find_dir} | ({} if find_only else {'nofind': nofind_dir}),
+            'verity': bc['find']['verity'],
+            'debug': any(fwv[k].get('debug') for k in fwv)},
+        'find_only': find_only,
         'files': files,
         'supers': supers,
         # what flash writes (the device's current slot only); anything else, the unique partitions above all,
         # is never written
-        'plan': {'first': {f'{n}{slot}': f'{n}.img' for n in COMMON} |
-                          ({f'abl{slot}': 'abl.img'} if abl else {}) |
-                          {f'vbmeta_system{slot}': 'vbmeta_system_nofind.img', 'super': 'super_nofind.img'},
-                 'after_setup': {f'vbmeta_system{slot}': 'vbmeta_system_find.img', 'super': 'super_find.img'},
-                 'never': list(UNIQUE)},
+        'plan': write_plan(slot, abl, find_only),
         'checks': bc['find']['checks'],
     }
     xj = os.path.join(fwv['find']['xiaomi'], 'xiaomi.json')
@@ -258,5 +288,7 @@ def report(out, m):
     print(f'小米 {m["inputs"]["xiaomi"]["version"]}；联想 {m["inputs"]["lenovo"]["system"]}')
     if m['inputs'].get('debug'):
         print('⚠ 调试版：adb 不需要授权、系统可调试。排查完换回正式版')
+    if m.get('find_only'):
+        print('只含带查找设备的一套（find-only）：用于不保数据 upgrade；清数据 first、after-setup 和 system nofind 不能用')
     print(f'\n✅ {out}')
     return True

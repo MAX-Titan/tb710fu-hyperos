@@ -647,7 +647,7 @@ BUILD_SPACE = 100 << 30   # lenovo 15 + import 11 + build 41 + package 21 GB mea
 BUILD_CMDS = ('pull', 'import', 'vendor', 'framework', 'bootchain', 'package')
 
 
-OPTIONS = os.path.join(WORK, 'build-options.json')   # menu s: optional trimming / browser, used by every later build
+OPTIONS = os.path.join(WORK, 'build-options.json')   # menu s: build mode / optional trimming / browser, used by every later build
 
 
 def build_options():
@@ -675,13 +675,27 @@ def framework_extra():
 
 
 def edit_build_options():
-    """Menu s: which preinstall groups the framework step trims, and a replacement browser APK."""
+    """Menu s: the package variant, which preinstall groups the framework step trims, and a replacement browser APK."""
     tools_dir = os.path.join(TOOL, 'tools')
     if tools_dir not in sys.path:
         sys.path.insert(0, tools_dir)
     from tb import debloat
     o = build_options()
     print('构建选项（之后每次选 m 构建都按这里来；改完要重新构建、再升级才会到平板上）\n')
+    print('这次构建哪种刷机包：')
+    print('  u = 不保数据升级：只构建并打包带查找设备的一套，跳过 nofind 的 framework、启动链和 super；')
+    print('      这个包只能升级 / 换 Android，不能用于清数据重刷（first / after-setup / system nofind 会被拒绝）')
+    print('  f = 清数据重刷：构建并打包完整两套（默认）')
+    print(f'现在：{"不保数据升级（只含带查找设备的一套）" if o.get("find_only") else "清数据重刷（完整两套）"}')
+    line = input('输入 u 或 f，直接回车不改：').strip().lower()
+    if line:
+        if line == 'u':
+            o['find_only'] = True
+        elif line == 'f':
+            o.pop('find_only', None)
+        else:
+            print('✗ 请输入 u、f 或直接回车')
+            return
     print('精简预装应用，可选的组：')
     print(debloat.describe())
     print(f'\n现在：{o.get("debloat") or "不精简"}')
@@ -727,12 +741,13 @@ def edit_build_options():
         o.pop('edge_apk', None)
         o[key] = path if rel.startswith('..') else rel
     if o != build_options() and load_progress():
-        save_progress(0)        # the find and nofind framework must be built with the same options
+        save_progress(0)        # the steps and the two frameworks depend on these options
         print('（选项变了：下次构建从头开始）')
     with open(OPTIONS, 'w', encoding='utf-8') as f:
         json.dump(o, f, ensure_ascii=False, indent=1)
     browser = 'Chrome' if o.get('chrome_apk') else ('Edge' if o.get('edge_apk') else '小米浏览器')
-    print(f'\n✅ 已保存：精简 {o.get("debloat") or "不精简"}；浏览器 {browser}')
+    mode = '不保数据升级（只含带查找设备的一套）' if o.get('find_only') else '清数据重刷（完整两套）'
+    print(f'\n✅ 已保存：{mode}；精简 {o.get("debloat") or "不精简"}；浏览器 {browser}')
 
 
 def build_steps():
@@ -740,14 +755,20 @@ def build_steps():
     ver = name.split('-')[2]
     fw = f'work/build/framework/{ver}'
     extra = framework_extra()
-    return [('取联想组件（pull，从这台平板的完整备份）', ['pull']),
-            ('导入小米官方包（import）', ['import', os.path.join(WORK, name)]),
-            ('vendor 侧（vendor）', ['vendor']),
-            ('框架侧，带查找设备（framework）', ['framework'] + extra),
-            ('框架侧，不带查找设备（framework --no-finddevice）', ['framework', '--no-finddevice'] + extra),
-            ('启动链，带查找设备（bootchain）', ['bootchain', '--framework-dir', os.path.join(KIT, fw)]),
-            ('启动链，不带查找设备（bootchain）', ['bootchain', '--framework-dir', os.path.join(KIT, fw + '-nofind')]),
-            ('打包（package）', ['package'])]
+    find_only = bool(build_options().get('find_only'))
+    steps = [('取联想组件（pull，从这台平板的完整备份）', ['pull']),
+             ('导入小米官方包（import）', ['import', os.path.join(WORK, name)]),
+             ('vendor 侧（vendor）', ['vendor']),
+             ('框架侧，带查找设备（framework）', ['framework'] + extra)]
+    if not find_only:
+        steps.append(('框架侧，不带查找设备（framework --no-finddevice）', ['framework', '--no-finddevice'] + extra))
+    steps.append(('启动链，带查找设备（bootchain）', ['bootchain', '--framework-dir', os.path.join(KIT, fw)]))
+    if not find_only:
+        steps.append(('启动链，不带查找设备（bootchain）',
+                      ['bootchain', '--framework-dir', os.path.join(KIT, fw + '-nofind')]))
+    steps.append(('打包（package --find-only，只含带查找设备的一套）', ['package', '--find-only']) if find_only
+                 else ('打包（package，完整两套）', ['package']))
+    return steps
 
 
 def lenovo_parts():
@@ -777,10 +798,11 @@ def lenovo_parts():
 
 
 def build(first=0):
-    """The whole build: pull -> import -> vendor -> framework x2 -> bootchain x2 -> package.
+    """The whole build: pull -> import -> vendor -> framework x1/x2 -> bootchain x1/x2 -> package.
 
     pull only when work/lenovo has nothing yet: it can take the stock components from the tablet's backup only while
-    the tablet still runs Lenovo's system; later builds (upgrades) reuse what the first one took."""
+    the tablet still runs Lenovo's system; later builds (upgrades) reuse what the first one took. For upgrades the
+    build option find_only skips the nofind framework, bootchain and packing; the default still builds both."""
     import shutil
     if not os.path.isfile(os.path.join(WORK, 'device', 'latest.json')):
         print('✗ 还没有设备档案：先选 1 检查平板（启动链要按这台平板的回滚索引和公钥签）')
@@ -821,6 +843,9 @@ def build(first=0):
         save_progress(i)
     save_progress(0)
     print(f'\n✅ 刷机包构建完成：{package_dir()}')
+    if build_options().get('find_only'):
+        print('这是只含带查找设备一套的升级包：不能用于 first / after-setup / system nofind。'
+              '要清数据重刷，先在 s 改回完整两套并重新构建')
     print('构建中间产物（约 50 GB）刷机用不到：要腾空间就选 k 清理，下次构建会重新生成')
     return True
 
@@ -853,7 +878,7 @@ MENU = [
     ('u', '试一下 USB 连接（进 9008 只读一次分区表，然后让平板重启）', ['usb'], False, True),
     (None, '── 构建（不连平板；macOS 约 5 分钟，Windows 约 30 分钟）──', None, False, False),
     ('m', '构建刷机包：取联想组件 → 导入小米包 → vendor → framework → 启动链 → 打包', ['build'], False, False),
-    ('s', '构建选项：精简预装应用、用 Chrome / Edge 替换小米浏览器（默认都不做）', ['options'], False, False),
+    ('s', '构建选项：清数据重刷 / 不保数据升级、精简预装应用、替换小米浏览器', ['options'], False, False),
     (None, '── 装着 Freedom（只换安卓系统，kShimC 和 Freedom 不动）──', None, False, False),
     ('2', '换安卓系统（带 / 不带查找设备按上次记录）', ['flash', '--stage', 'system'], True, True),
     ('3', '换安卓系统，不带查找设备（清过数据、要重走开机向导时）', ['flash', '--stage', 'system', '--variant', 'nofind'], True, True),
