@@ -200,16 +200,24 @@ class EdlSource:
         self.slot = layout.active_slot(self.parts)
         self.props = {}
 
-    def edl(self, *args, ok=None):
+    def edl(self, *args, ok=None, timeout=1800):
         cmd = [*edl_command(), *map(str, args), f'--loader={self.loader}']
         if args[0] not in ('reset', 'setbootablestoragedrive'):     # these edl commands do not accept --memory
             cmd.append('--memory=ufs')
         try:
             # edl writes edl_config.json into its working directory: keep it out of the repository
             p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace',
-                               timeout=1800, cwd=os.path.dirname(os.path.abspath(self.logfile)))
+                               timeout=timeout, cwd=os.path.dirname(os.path.abspath(self.logfile)))
         except FileNotFoundError:
             raise SourceError(f'找不到 edl。安装：{edl_install_hint()}')
+        except subprocess.TimeoutExpired as e:
+            # edl waits for the device without a limit (doconnect) and some of its loops never end when the USB link
+            # is gone: after `timeout` seconds that is an edl failure like any other, not a traceback (#293)
+            out = e.output if isinstance(e.output, str) else (e.output or b'').decode('utf-8', 'replace')
+            with open(self.logfile, 'a') as f:
+                f.write(f'\n$ {" ".join(cmd)}\n{out}\n（{timeout} 秒没结束，已停止）\n')
+            raise SourceError(f'edl {args[0]} 失败（{timeout} 秒没结束，已停止），完整输出在 {self.logfile}：\n'
+                              f'    USB 可能已断开，或平板不在 9008')
         out = p.stdout
         with open(self.logfile, 'a') as f:
             if cmd[1] != EDL_LAUNCH:        # edl_command() fell back to running edl itself
@@ -256,8 +264,8 @@ class EdlSource:
             if done:
                 done(n, f)
 
-    def read_sectors(self, lun, start, count, path):
-        self.edl('rs', start, count, path, f'--lun={lun}')
+    def read_sectors(self, lun, start, count, path, timeout=1800):
+        self.edl('rs', start, count, path, f'--lun={lun}', timeout=timeout)
 
     def read_range(self, name, offset, length):
         p = self.parts[name]

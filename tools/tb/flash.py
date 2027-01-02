@@ -217,8 +217,9 @@ def zero_padded(path, nbytes, workdir):
 class Writer:
     """Writes files / zeros to GPT-located partitions and reads every write back."""
 
-    def __init__(self, src, workdir, before_first_write=None):
-        self.src, self.work, self.first = src, workdir, before_first_write
+    def __init__(self, src, workdir, before_first_write=None, rerun=None):
+        """rerun: what to tell the person to do when a read-back cannot be finished (see interrupted())."""
+        self.src, self.work, self.first, self.rerun = src, workdir, before_first_write, rerun
 
     def _ws(self, p, path):
         if self.first:                      # the tablet is about to change: run the hook exactly once
@@ -255,79 +256,155 @@ class Writer:
 
     def _write_checked(self, name, p, path, n, want):
         self._ws(p, path)
-        write_verified(self.src, p['lun'], p['start'], path, n, want, name, self.work, written=True)
+        write_verified(self.src, p['lun'], p['start'], path, n, want, name, self.work, written=True, rerun=self.rerun)
 
     def verify(self, name, p, n, want, path=None):
         """None when the `n` bytes at `p` read back as `want`, else a description of the difference."""
         return read_back(self.src, p['lun'], p['start'], n, want, name, self.work, path)
 
 
-def read_back(src, lun, start, n, want, name, work, path=None):
-    """None when the `n` bytes at `start` read back as `want`; otherwise a short description of the difference
-    (compared against `path` in 1 MiB pieces, so a report tells a short read from scattered damage). An edl error
-    while reading counts as a difference too: a flaky USB read is what the retry is for."""
-    back = os.path.join(work, f'readback-{name}.bin')
+READ_PIECE = 1 << 30     # one `edl rs` per GiB when reading a write back (#293)
+DIFF_PIECE = 1 << 20     # granularity of the "which blocks differ" report
+
+
+def read_back(src, lun, start, n, want, name, work, path=None, state=None):
+    """None when the `n` bytes at `start` read back as `want`; otherwise a short description of the difference.
+
+    Read in READ_PIECE pieces, one `edl rs` each, every piece hashed (and compared with `path` in 1 MiB blocks,
+    so a report tells a short read from scattered damage) as soon as it arrives and then deleted: no copy of a
+    10 GB super is kept on the computer. A long single read of super stopped at about 6 GB twice on the reference
+    tablet (#293); a piece that stops costs one piece, not the whole read. `state` (a dict the caller keeps) says
+    what happened: state['error'] is 'edl' when edl failed while reading (USB, no answer; state['off'] bytes were
+    read by then, and calling again with the same dict goes on from there) or 'data' when the bytes
+    read differ (start again with a new dict). state['off'] counts bytes read; state['bad'] the 1 MiB blocks among
+    them that differed. Each piece gets its own edl timeout, so a link that is gone costs minutes, not half an hour."""
+    if n % layout.SECTOR:
+        raise SourceError(f'{name}: 读回长度 {n} 不是整扇区')
+    st = state if state is not None else {}
+    if st.get('error') != 'edl' or st.get('want') != want:
+        st.clear()
+        st.update(off=0, h=hashlib.sha256(), bad=[], want=want)
+    st['error'] = None
+    piece = os.path.join(work, f'readback-{name}.part')
     try:
-        try:
-            src.read_sectors(lun, start, n // layout.SECTOR, back)
-        except SourceError as e:
-            return f'读回时 edl 出错：{str(e).splitlines()[0]}'
-        size = os.path.getsize(back) if os.path.exists(back) else 0
-        if size >= n and file_sha256(back, n) == want:
+        while st['off'] < n:
+            k = min(READ_PIECE, n - st['off'])
+            try:
+                src.read_sectors(lun, start + st['off'] // layout.SECTOR, k // layout.SECTOR, piece,
+                                 timeout=piece_timeout(k))
+            except SourceError as e:
+                st['error'] = 'edl'
+                lines = [l.strip() for l in str(e).splitlines() if l.strip()]
+                why = lines[0] + (f' …… {lines[-1]}' if len(lines) > 1 else '')
+                return f'读回到 {st["off"] / 2**30:.2f} GiB（共 {n / 2**30:.2f} GiB）时 edl 出错：{why}'
+            got = os.path.getsize(piece) if os.path.exists(piece) else 0
+            if got < k:
+                st['error'] = 'edl'
+                return f'读回到 {st["off"] / 2**30:.2f} GiB 时这一段只读到 {got} 字节（应为 {k}）'
+            with open(piece, 'rb') as f:
+                ref = open(path, 'rb') if path else None
+                try:
+                    if ref:
+                        ref.seek(st['off'])
+                    done = 0
+                    while done < k:
+                        block = f.read(min(DIFF_PIECE, k - done))
+                        st['h'].update(block)
+                        if ref and ref.read(len(block)) != block:
+                            st['bad'].append(st['off'] + done)
+                        done += len(block)
+                finally:
+                    if ref:
+                        ref.close()
+            os.remove(piece)
+            st['off'] += k
+        if st['h'].hexdigest() == want and not st['bad']:
             print(f'    读回一致（sha256 {want[:16]}…）', flush=True)
             return None
-        return describe_difference(path, back, n) if path else f'读回 {size} 字节'
+        st['error'] = 'data'
+        bad = st['bad']
+        if bad:
+            return f'{len(bad)} 个 1 MiB 块不同，第一个在偏移 {bad[0]:#x}，最后一个在 {bad[-1]:#x}'
+        return f'读回的 sha256 {st["h"].hexdigest()[:16]}… 不是 {want[:16]}…'
     finally:
-        if os.path.exists(back):
-            os.remove(back)
+        if os.path.exists(piece):
+            os.remove(piece)
 
 
-def write_verified(src, lun, start, path, n, want, name, work, written=False):
-    """Write `path` (n bytes, sha256 `want`) at `start` and read it back (#239, #240). On a mismatch read back once
-    more (the read may be what failed), then write the same file to the same place once more (what the person
-    already agreed to) before giving up: after a long USB transfer one bad pass happens, and a second pass in the
-    same 9008 session usually works. An edl error while writing still stops at once. written=True: the first
-    write was already done by the caller."""
+def piece_timeout(nbytes):
+    """edl timeout for reading `nbytes` back: 2 minutes to connect plus 2 MiB/s (reads run at about 18 MiB/s)."""
+    return 120 + nbytes // (2 << 20)
+
+
+RECOVERY_HINT = ('写回备份的办法：拔线 → 长按电源 15–20 秒关机 → 按住音量+插线重新进 9008 → '
+                 'tb710fu.py restore --dry-run，再 tb710fu.py restore（restore 要重新进 9008 才能读到芯片序列号）。'
+                 '电脑认不出平板（Windows“未知 USB 设备”/ 代码 43）时：拔线 → 同时按住电源 + 音量- 约 15 秒 → '
+                 '松手等 3 秒 → 按住音量+ 插线并保持约 15 秒（docs/testing.md）；换个 USB 口、别用扩展坞')
+
+
+def write_verified(src, lun, start, path, n, want, name, work, written=False, rerun=None):
+    """Write `path` (n bytes, sha256 `want`) at `start` and read it back (#239, #240, #293).
+
+    Bytes that read back different: read once more (the read may be what failed), then write the same file to
+    the same place once more (what the person already agreed to) before giving up. A read that edl could not
+    finish (USB gone, no answer) on the first pass: go on reading from the piece that failed; if that fails too
+    the USB link is gone for this 9008 session and writing again cannot work either, so stop and say how far the
+    write was checked. An edl failure during the second read or after the rewrite stops at once the same way. An edl error while writing still stops at once. written=True: the first write was already done
+    by the caller."""
     if not written:
         src.edl('ws', start, path, f'--lun={lun}')
-    diff = read_back(src, lun, start, n, want, name, work, path)
+    st = {}
+    diff = read_back(src, lun, start, n, want, name, work, path, st)
     if diff is None:
         return
+    if st['error'] == 'edl':
+        print(f'    读回中断（{diff}）：从中断的那一段接着读', flush=True)
+        diff = read_back(src, lun, start, n, want, name, work, path, st)
+        if diff is None:
+            print('    接着读完，读回一致', flush=True)
+            return
+        if st['error'] == 'edl':
+            raise interrupted(name, n, st, diff, rerun)
     print(f'    读回不一致（{diff}）：再读一次', flush=True)
-    diff = read_back(src, lun, start, n, want, name, work, path)
+    st = {}
+    diff = read_back(src, lun, start, n, want, name, work, path, st)
     if diff is None:
         print('    第二次读回一致：推测上一次是读的时候出错', flush=True)
         return
+    if st['error'] == 'edl':
+        raise interrupted(name, n, st, diff, rerun)
     print(f'    还是不一致（{diff}）：同一份文件再写一次', flush=True)
     src.edl('ws', start, path, f'--lun={lun}')
-    diff = read_back(src, lun, start, n, want, name, work, path)
+    st = {}
+    diff = read_back(src, lun, start, n, want, name, work, path, st)
     if diff is None:
         print('    重写后读回一致', flush=True)
         return
+    if st['error'] == 'edl':
+        raise interrupted(name, n, st, diff, rerun)
     raise SourceError(f'{name} 写了两次、读回都和写入的不一致（{diff}）：已停止，平板留在 9008（没有复位）。'
-                      '先把这段输出原样保存、发出来，不要开机，也别急着重试写入。'
-                      '写回备份的办法：拔线 → 长按电源 15–20 秒关机 → 按住音量+插线重新进 9008 → '
-                      'tb710fu.py restore --dry-run，再 tb710fu.py restore（restore 要重新进 9008 才能读到芯片序列号）。'
-                      '电脑认不出平板（Windows“未知 USB 设备”/ 代码 43）时：拔线 → 同时按住电源 + 音量- 约 15 秒 → '
-                      '松手等 3 秒 → 按住音量+ 插线并保持约 15 秒（docs/testing.md）；换个 USB 口、别用扩展坞')
+                      '先把这段输出原样保存、发出来，不要开机，也别急着重试写入。' + RECOVERY_HINT)
 
 
-def describe_difference(want_path, got_path, n, piece=1 << 20):
-    """'读回 X 字节（应为 N）；M 个 1 MiB 块不同，第一个在偏移 0x…，最后一个在 0x…'. Pieces missing from a short
-    read count as different too."""
-    size = os.path.getsize(got_path) if os.path.exists(got_path) else 0
-    bad = []
-    with open(want_path, 'rb') as a, open(got_path, 'rb') as b:
-        off = 0
-        while off < n:
-            k = min(piece, n - off)
-            if a.read(k) != b.read(k):      # past the end of a short read b.read gives less: different
-                bad.append(off)
-            off += k
-    text = f'读回 {size} 字节' + (f'（应为 {n}）' if size != n else '')
+RERUN_SAME = '再运行同一条命令（会重新写入并核对）'
+RERUN_AFTER_SETUP = ('先 flash --stage adopt（工具包菜单 c，只读：核对平板上现在的系统、补一份记录；第二阶段开始写之前删了第一阶段的记录，'
+                     '所以不能直接重跑第二阶段），认领通过后再重新进 9008，用同一个刷机包 flash --stage upgrade（菜单 5，'
+                     '重新写带查找设备的 super 和 vbmeta_system 并核对，数据保留）；认领核对不过就停下，把输出发出来')
+
+
+def interrupted(name, n, st, diff, rerun=None):
+    """The error when the read-back of `name` could not be finished (the write itself completed). rerun: the way
+    on that works for the command that was running (RERUN_SAME when None)."""
+    read, bad = st['off'], st['bad']
     if bad:
-        text += f'；{len(bad)} 个 1 MiB 块不同，第一个在偏移 {bad[0]:#x}，最后一个在 {bad[-1]:#x}'
-    return text
+        so_far = f'已读回的前 {read / 2**30:.2f} GiB 里有 {len(bad)} 个 1 MiB 块和写入的不同（第一个在偏移 {bad[0]:#x}）'
+    else:
+        so_far = f'前 {read / 2**30:.2f} GiB 读回一致'
+    return SourceError(
+        f'{name} 已写完，但读回核对没能做完（{diff}）：{so_far}，'
+        f'后 {(n - read) / 2**30:.2f} GiB 没核对。这次 9008 连接已经断了，再写也写不进去，所以停在这里（平板留在 9008，没有复位）。'
+        '不要开机。先把这段输出原样保存；然后拔线 → 同时按住电源 + 音量+ + 音量- 重启到 fastboot 界面选 Power off 关机'
+        f'（或长按电源 15–20 秒）→ 按住音量+插线重新进 9008，{rerun or RERUN_SAME}。' + RECOVERY_HINT)
 
 
 def wipe_bytes(src, name):
@@ -718,7 +795,8 @@ def run(src, pkg, stage, backup_dir=None, dry_run=False, assume_yes=False, varia
         elif os.path.exists(state_path(dev['chip_serial'])):
             os.remove(state_path(dev['chip_serial']))
     with tempfile.TemporaryDirectory(dir=WORK) as t:
-        w = Writer(src, t, before_first_write=drop_record)
+        w = Writer(src, t, before_first_write=drop_record,
+                   rerun=RERUN_AFTER_SETUP if stage == 'after-setup' else None)
         # super last among the images: the boot chain is small and quick; super takes minutes
         for d, f in sorted(plan.items(), key=lambda kv: kv[0] == 'super'):
             w.write_file(d, os.path.join(pkg, f), m['files'][f])

@@ -7,6 +7,11 @@ edl's firehose.wait_for_data() gives up after four empty reads (about 4.4 s in a
 adds latency, the loader's ACK for a large write can arrive later than that and edl reports `Error:{}`. Here edl stops waiting only
 after TB_EDL_ACK_TIMEOUT seconds (default 60) in a row without any data; an answer that arrives quickly is
 returned exactly as before. If edlclient does not look as expected, edl runs unchanged.
+
+edl's firehose.cmd_read() loops `while bytestoread > 0` on cdc.read(); when the device stops sending (USB
+gone: usbread returns b'' at once on a pipe error) that loop never ends and edl sits at 100 % CPU until the
+caller's 30-minute timeout (#293). During cmd_read the same TB_EDL_ACK_TIMEOUT applies: that long in a row
+without any data and edl stops with an error, so the caller can react.
 """
 import math, os, sys, time
 
@@ -39,6 +44,47 @@ def make_wait_for_data(limit, clock=time.monotonic, sleep=time.sleep):
     return wait_for_data
 
 
+class ReadStalled(Exception):
+    pass
+
+
+def make_guarded_read(read, limit, clock=time.monotonic, sleep=time.sleep):
+    """cdc.read that raises ReadStalled after `limit` seconds in a row of empty reads. An empty read that came back
+    at once (usbread on a pipe error: it also prints one line each time) waits a little, so the stall costs
+    `limit` seconds of a few lines per second, not of a busy loop filling the log."""
+    last = [clock()]
+
+    def guarded(*args, **kwargs):
+        t0 = clock()
+        data = read(*args, **kwargs)
+        if data:
+            last[0] = clock()
+            return data
+        if clock() - last[0] >= limit:
+            raise ReadStalled(f'edl_launch: no data from the device for {limit:.0f} s while reading (USB gone?)')
+        if clock() - t0 < 0.05:
+            sleep(0.2)
+        return data
+    return guarded
+
+
+def make_cmd_read(orig, limit, clock=time.monotonic):
+    """firehose.cmd_read with cdc.read guarded for the duration of the call."""
+    def cmd_read(self, *args, **kwargs):
+        cdc = self.cdc
+        had = 'read' in vars(cdc)
+        saved = vars(cdc).get('read')
+        cdc.read = make_guarded_read(cdc.read, limit, clock)
+        try:
+            return orig(self, *args, **kwargs)
+        finally:
+            if had:
+                cdc.read = saved
+            else:
+                del cdc.read
+    return cmd_read
+
+
 def patch(limit):
     """Install the longer wait; returns a note for the log when edlclient is not as expected (edl then runs as is)."""
     try:
@@ -49,6 +95,10 @@ def patch(limit):
     if cls is None or not callable(getattr(cls, 'wait_for_data', None)):
         return 'edl_launch: firehose.wait_for_data not present, edl runs unchanged'
     cls.wait_for_data = make_wait_for_data(limit)
+    if callable(getattr(cls, 'cmd_read', None)):
+        cls.cmd_read = make_cmd_read(cls.cmd_read, limit)
+    else:
+        return 'edl_launch: firehose.cmd_read not present, reads are not guarded'
     return None
 
 
