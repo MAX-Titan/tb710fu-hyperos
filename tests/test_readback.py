@@ -147,11 +147,25 @@ class Guard(unittest.TestCase):
         with self.assertRaises(edl_launch.ReadStalled):
             read()
 
-    def test_instant_empty_reads_are_slowed(self):
-        now, slept = [0.0], []
-        read = edl_launch.make_guarded_read(lambda *a, **k: b'', 60, clock=lambda: now[0], sleep=slept.append)
-        read()
-        self.assertEqual(slept, [0.2])
+    def test_empty_reads_do_not_wait(self):
+        # zero-length packets between payloads come back as b'' at once: no sleeping, or the read crawls (#295)
+        now, answers = [0.0], iter([b'', b'x', b''])
+        read = edl_launch.make_guarded_read(lambda *a, **k: next(answers), 60, clock=lambda: now[0])
+        with mock.patch.object(edl_launch.time, 'sleep', side_effect=AssertionError('slept')):
+            now[0] = 0.5
+            self.assertEqual(read(), b'')
+            self.assertEqual(read(), b'x')
+            now[0] = 1.2
+            self.assertEqual(read(), b'')
+
+    def test_long_silence_backs_off(self):
+        # a dead link: usbread fails at once; after 1 s with nothing, each empty read waits instead of spinning
+        now = [0.0]
+        read = edl_launch.make_guarded_read(lambda *a, **k: b'', 60, clock=lambda: now[0])
+        with mock.patch.object(edl_launch.time, 'sleep') as slept:
+            now[0] = 1.5
+            self.assertEqual(read(), b'')
+        slept.assert_called_once_with(0.2)
 
     def test_cmd_read_restores_cdc_read(self):
         class Cdc:

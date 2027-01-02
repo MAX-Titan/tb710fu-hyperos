@@ -48,22 +48,27 @@ class ReadStalled(Exception):
     pass
 
 
-def make_guarded_read(read, limit, clock=time.monotonic, sleep=time.sleep):
-    """cdc.read that raises ReadStalled after `limit` seconds in a row of empty reads. An empty read that came back
-    at once (usbread on a pipe error: it also prints one line each time) waits a little, so the stall costs
-    `limit` seconds of a few lines per second, not of a busy loop filling the log."""
+def make_guarded_read(read, limit, clock=time.monotonic, quiet=1.0):
+    """cdc.read that raises ReadStalled after `limit` seconds in a row of empty reads.
+
+    An empty read is normal while data flows (usbread returns b'' at once for a zero-length packet, which ends a
+    transfer of a whole number of packets): it must not wait, or the read drops to a few MB/s and the device gives
+    up with an I/O error (a 0.2 s wait on every empty read did exactly that, #295). Data follows such a packet within
+    milliseconds, so only after `quiet` seconds with nothing does each empty read wait a little: on a dead link
+    usbread fails at once and prints a line each time, and the wait keeps that to a few lines a second instead of a
+    busy loop filling the log until `limit`."""
     last = [clock()]
 
     def guarded(*args, **kwargs):
-        t0 = clock()
         data = read(*args, **kwargs)
         if data:
             last[0] = clock()
             return data
-        if clock() - last[0] >= limit:
+        idle = clock() - last[0]
+        if idle >= limit:
             raise ReadStalled(f'edl_launch: no data from the device for {limit:.0f} s while reading (USB gone?)')
-        if clock() - t0 < 0.05:
-            sleep(0.2)
+        if idle >= quiet:
+            time.sleep(0.2)
         return data
     return guarded
 
