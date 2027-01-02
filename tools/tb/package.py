@@ -289,6 +289,6 @@ def report(out, m):
     if m['inputs'].get('debug'):
         print('⚠ 调试版：adb 不需要授权、系统可调试。排查完换回正式版')
     if m.get('find_only'):
-        print('只含带查找设备的一套（find-only）：用于不保数据 upgrade；清数据 first、after-setup 和 system nofind 不能用')
+        print('只含带查找设备的一套（find-only）：用于不清数据 upgrade；清数据 first、after-setup 和 system nofind 不能用')
     print(f'\n✅ {out}')
     return True

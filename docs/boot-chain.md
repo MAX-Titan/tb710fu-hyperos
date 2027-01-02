@@ -171,7 +171,7 @@ python3 tools/tb710fu.py bootchain --framework-dir work/build/framework/<版本>
 python3 tools/tb710fu.py package
 ```
 
-只做不保数据升级、不需要清数据重刷时，可以省略 `framework --no-finddevice` 和对应的 bootchain，最后运行 `python3 tools/tb710fu.py package --find-only`。这样只会生成带查找设备的一套镜像；`manifest.json` 记 `find_only: true`，没有 `plan.first`，`flash --stage first`、`--stage after-setup` 和 `system --variant nofind` 会直接拒绝，`upgrade`、认领和 `system --variant find` 照常可用。Windows 工具包在菜单 **s** 选择“不保数据升级”后会自动使用这条构建路径。
+只做不清数据升级、不需要清数据重刷时，可以省略 `framework --no-finddevice` 和对应的 bootchain，最后运行 `python3 tools/tb710fu.py package --find-only`。这样只会生成带查找设备的一套镜像；`manifest.json` 记 `find_only: true`，没有 `plan.first`，`flash --stage first`、`--stage after-setup` 和 `system --variant nofind` 会直接拒绝，`upgrade`、认领和 `system --variant find` 照常可用。Windows 工具包在菜单 **s** 选择“不清数据升级”后会自动使用这条构建路径。
 
 - **输出**：`work/out/<小米版本>-<芯片序列号>/`：
   - 共用的 boot、init_boot、dtbo、vendor_boot、vbmeta；
@@ -187,7 +187,7 @@ python3 tools/tb710fu.py package
   - 每个文件的 sha256；
   - 输入：小米版本和指纹、联想来源和指纹；
   - 绑定的设备：芯片序列号、HWID、OEM 公钥哈希、槽、回滚索引、super 大小；
-  - 刷入计划 `plan`：完整包包含第一次写哪些、向导后写哪些、哪些分区永远不写；find-only 包没有 `plan.first`，只含 `after_setup`，由 `find_only` 标记。
+  - 刷入计划 `plan`：完整包包含第一次写哪些、向导后写哪些、哪些分区永远不写；find-only 包省略 `plan.first`，保留 `after_setup` 和 `never`，由 `find_only` 标记。
 - **实测**：CN 414 + yupei OS4.0.5.0，完整流程（两份框架侧、两份启动链、打包）13 分钟。
 - **可重复**：同样的输入，两次构建出来的每个镜像（`*.img`）逐字节相同；`manifest.json` 里有构建时间（`created`），只有它会变。e2fsprogs 的时间用 `E2FSPROGS_FAKE_TIME`、`E2FSCK_TIME` 固定。
 

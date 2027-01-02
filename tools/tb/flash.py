@@ -100,7 +100,7 @@ def refuse_find_only(m, action):
     """Stages that need the nofind variant must not start from a find-only package."""
     if m.get('find_only'):
         raise SourceError(f'{action}需要完整刷机包（同时含带和不带查找设备两套）。这个刷机包只含带查找设备的一套，'
-                          '只能用于不保数据升级（flash --stage upgrade）或 system --variant find；请重新构建完整包')
+                          '只能用于不清数据升级（flash --stage upgrade）或 system --variant find；请重新构建完整包')
 
 
 def device_backup(serial, table, backup_dir=None):
@@ -1132,7 +1132,8 @@ def run_system(src, pkg, backup_dir=None, dry_run=False, assume_yes=False, varia
     rec_variant = variant
     find = rec.get('find', rec['stage'] != 'first') if variant is None else variant == 'find'
     variant = 'find' if find else 'nofind'
-    refuse_find_only(m, 'flash --stage system（不带查找设备）')
+    if not find:
+        refuse_find_only(m, 'flash --stage system（不带查找设备）')
     new_v, old_v = m['inputs']['xiaomi'].get('version'), rec.get('version')
     if old_v and version_key(new_v) and version_key(old_v):
         if version_key(new_v) < version_key(old_v):

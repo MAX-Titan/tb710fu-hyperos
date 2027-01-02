@@ -98,7 +98,7 @@
 | 换了电脑 / 工作区 | 平板是本项目刷好的，但这台电脑没有刷入记录（`upgrade` 拒绝）：`flash --stage adopt --dry-run` → `flash --stage adopt`，再走上一行的升级 | ✔ | 否 | 只读核对通过后补一份记录；确认词 `setup-done`、`adopt` 由用户决定。核对不过就停下提 issue，不要自己写记录文件 |
 
 - 构建（3–7）不需要平板，一共要一两个小时，期间可以让用户把平板拔掉。
-- 只做以后那种不保数据升级（不需要清数据重刷）时，可以先在工具包菜单 **s** 选“不保数据升级”，之后 `m` 只构建 find 的 framework / bootchain 并 `package --find-only`；命令行等价于省略 `framework --no-finddevice` 和对应的 bootchain，再运行 `package --find-only`。这种包带 `manifest.json` 的 `find_only: true`，不能用于 `flash --stage first`、`--stage after-setup` 或 `system --variant nofind`（工具会拒绝），需要清数据时仍要构建完整两套。
+- 只做以后那种不清数据升级（不需要清数据重刷）时，可以先在工具包菜单 **s** 选“不清数据升级”，之后 `m` 只构建 find 的 framework / bootchain 并 `package --find-only`；命令行等价于省略 `framework --no-finddevice` 和对应的 bootchain，再运行 `package --find-only`。这种包带 `manifest.json` 的 `find_only: true`，不能用于 `flash --stage first`、`--stage after-setup` 或 `system --variant nofind`（工具会拒绝），需要清数据时仍要构建完整两套。
 - 用户只想先做一部分（例如只跑到 `check`）也可以：在那一步停下，同样走第 12 步报告。
 - 任何一步出问题，按第一节第 2 条停下，直接跳到第 12 步报告。
 

@@ -683,10 +683,11 @@ def edit_build_options():
     o = build_options()
     print('构建选项（之后每次选 m 构建都按这里来；改完要重新构建、再升级才会到平板上）\n')
     print('这次构建哪种刷机包：')
-    print('  u = 不保数据升级：只构建并打包带查找设备的一套，跳过 nofind 的 framework、启动链和 super；')
+    print('  u = 不清数据升级：只构建并打包带查找设备的一套，跳过 nofind 的 framework、启动链和 super；')
     print('      这个包只能升级 / 换 Android，不能用于清数据重刷（first / after-setup / system nofind 会被拒绝）')
+    print('      注意：两种包输出到同一个目录，选 u 重新打包会替换现有的完整刷机包')
     print('  f = 清数据重刷：构建并打包完整两套（默认）')
-    print(f'现在：{"不保数据升级（只含带查找设备的一套）" if o.get("find_only") else "清数据重刷（完整两套）"}')
+    print(f'现在：{"不清数据升级（只含带查找设备的一套）" if o.get("find_only") else "清数据重刷（完整两套）"}')
     line = input('输入 u 或 f，直接回车不改：').strip().lower()
     if line:
         if line == 'u':
@@ -746,7 +747,7 @@ def edit_build_options():
     with open(OPTIONS, 'w', encoding='utf-8') as f:
         json.dump(o, f, ensure_ascii=False, indent=1)
     browser = 'Chrome' if o.get('chrome_apk') else ('Edge' if o.get('edge_apk') else '小米浏览器')
-    mode = '不保数据升级（只含带查找设备的一套）' if o.get('find_only') else '清数据重刷（完整两套）'
+    mode = '不清数据升级（只含带查找设备的一套）' if o.get('find_only') else '清数据重刷（完整两套）'
     print(f'\n✅ 已保存：{mode}；精简 {o.get("debloat") or "不精简"}；浏览器 {browser}')
 
 
@@ -878,7 +879,7 @@ MENU = [
     ('u', '试一下 USB 连接（进 9008 只读一次分区表，然后让平板重启）', ['usb'], False, True),
     (None, '── 构建（不连平板；macOS 约 5 分钟，Windows 约 30 分钟）──', None, False, False),
     ('m', '构建刷机包：取联想组件 → 导入小米包 → vendor → framework → 启动链 → 打包', ['build'], False, False),
-    ('s', '构建选项：清数据重刷 / 不保数据升级、精简预装应用、替换小米浏览器', ['options'], False, False),
+    ('s', '构建选项：清数据重刷 / 不清数据升级、精简预装应用、替换小米浏览器', ['options'], False, False),
     (None, '── 装着 Freedom（只换安卓系统，kShimC 和 Freedom 不动）──', None, False, False),
     ('2', '换安卓系统（带 / 不带查找设备按上次记录）', ['flash', '--stage', 'system'], True, True),
     ('3', '换安卓系统，不带查找设备（清过数据、要重走开机向导时）', ['flash', '--stage', 'system', '--variant', 'nofind'], True, True),

@@ -178,6 +178,32 @@ class Guards(unittest.TestCase):
             with self.assertRaisesRegex(SourceError, '需要完整刷机包'):
                 flash.run_system(SimpleNamespace(parts={}), 'package')
 
+    def test_system_find_is_not_rejected(self):
+        version = 'OS4.0.14.0.XPZCNXM'
+        m = {
+            'find_only': True,
+            'device': {'slot': '_a', 'chip_serial': 'test'},
+            'inputs': {'xiaomi': {'version': version}},
+        }
+
+        class ReachedImageRead(Exception):
+            pass
+
+        cases = [('explicit find', 'find', True), ('record find', None, True),
+                 ('explicit find overrides nofind record', 'find', False)]
+        for label, variant, rec_find in cases:
+            with self.subTest(label=label), \
+                    mock.patch.object(flash, 'load_package', return_value=m), \
+                    mock.patch.object(flash, 'precheck'), \
+                    mock.patch.object(flash, 'freedom_present', return_value=['ARMADA_BOOT']), \
+                    mock.patch.object(flash, 'table_of', return_value={}), \
+                    mock.patch.object(flash, 'device_backup', return_value=('backup', {})), \
+                    mock.patch.object(flash, 'read_record',
+                                      return_value={'stage': 'after-setup', 'find': rec_find, 'version': version}), \
+                    mock.patch.object(flash.check, 'partition_vbmeta', side_effect=ReachedImageRead('reached')):
+                with self.assertRaisesRegex(ReachedImageRead, 'reached'):
+                    flash.run_system(SimpleNamespace(parts={}), 'package', variant=variant)
+
     def test_full_package_is_not_rejected(self):
         m = {'find_only': False}
         flash.refuse_find_only(m, 'flash --stage first ')

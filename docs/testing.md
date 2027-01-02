@@ -124,7 +124,7 @@ python3 tools/tb710fu.py flash --stage upgrade --dry-run   # 打印计划：supe
 python3 tools/tb710fu.py flash --stage upgrade             # 确认词 upgrade、flash；数据保留
 ```
 
-只做这种不保数据升级时，构建可以跳过不带查找设备的 nofind 那一套：先照常 `import` / `vendor`，然后只跑 find 的 `framework` 和 `bootchain`，最后 `package --find-only`；不用再构建 `framework --no-finddevice`、对应的 bootchain 和 nofind 的 super。Windows 工具包在菜单 **s** 选“不保数据升级”，菜单 **m** 就会自动只跑这 6 步。只含 find 的升级包会有 `manifest.json` 的 `find_only: true` 标记，`first`、`after-setup` 和 `system --variant nofind` 会直接拒绝；要清数据重刷或切换 nofind 时请改用完整包（默认构建两种都打包）。
+只做这种不清数据升级时，构建可以跳过不带查找设备的 nofind 那一套：先照常 `import` / `vendor`，然后只跑 find 的 `framework` 和 `bootchain`，最后 `package --find-only`；不用再构建 `framework --no-finddevice`、对应的 bootchain 和 nofind 的 super。Windows 工具包在菜单 **s** 选“不清数据升级”，菜单 **m** 就会自动只跑这 6 步。只含 find 的升级包会有 `manifest.json` 的 `find_only: true` 标记，`first`、`after-setup` 和 `system --variant nofind` 会直接拒绝；要清数据重刷或切换 nofind 时请改用完整包（默认构建两种都打包）。升级包和完整包共用同一个输出目录，选升级模式重新打包会替换原有的完整包。
 
 升级前请把个人文件另外备份：userdata 不能回滚，升级后开不了机只能清数据重刷；`restore` 写回原系统后同样要清数据。
 升级只用于这台电脑两阶段刷好、之后没被 `restore` / `restore-stock` / 别的工具改过的平板（工具会核对）。**不要用系统自带的更新**（#49）。
